@@ -13,8 +13,7 @@ from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID
 from app.models.roster import Role
 from app.models.stars import Person, User
 from app.services import stars_client
-from scripts.roster_people import seed_people
-from tests.conftest import deactivate
+from tests.conftest import JOBS_KEY, deactivate
 
 needs_emulator = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -125,11 +124,11 @@ def _stars_lists(mocker, *person_ids: str) -> None:
 
 
 @needs_emulator
-def test_sync_marks_leavers_inactive_and_keeps_roles(seed, mocker):
+def test_sync_marks_leavers_inactive_and_keeps_roles(client, seed, mocker):
     """A rerun keeps whoever left as inactive, without disturbing the admins."""
     _stars_lists(mocker, "p-1043")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     # p-2210 was seeded by the fixture and STARS no longer lists them.
@@ -141,11 +140,11 @@ def test_sync_marks_leavers_inactive_and_keeps_roles(seed, mocker):
 
 
 @needs_emulator
-def test_a_leaver_loses_their_email_and_admin_role(seed, mocker):
+def test_a_leaver_loses_their_email_and_admin_role(client, seed, mocker):
     """Nothing is kept that could email them or let them back in as an admin."""
     _stars_lists(mocker, "p-2210")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     leaver = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-1043"
@@ -157,12 +156,12 @@ def test_a_leaver_loses_their_email_and_admin_role(seed, mocker):
 
 
 @needs_emulator
-def test_sync_brings_back_someone_who_rejoins(seed, mocker):
+def test_sync_brings_back_someone_who_rejoins(client, seed, mocker):
     """Back on the unit in STARS means back on the roster."""
     deactivate(seed, "p-2210")
     _stars_lists(mocker, "p-1043", "p-2210")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     member = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-2210"
@@ -171,11 +170,11 @@ def test_sync_brings_back_someone_who_rejoins(seed, mocker):
 
 
 @needs_emulator
-def test_sync_refuses_to_wipe_on_an_empty_stars_answer(seed, mocker):
+def test_sync_refuses_to_wipe_on_an_empty_stars_answer(client, seed, mocker):
     """A bad STARS response must not delete the squadron and its admins."""
     mocker.patch.object(stars_client, "get_people_for_unit", return_value=[])
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     assert people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().exists

@@ -25,6 +25,8 @@ DATABASE_USERS_COLLECTION = os.environ["DATABASE_USERS_COLLECTION"]
 # -- Email (Resend) -----------------------------------------------------------
 RESEND_API_KEY = os.environ["RESEND_API_KEY"]
 EMAIL_FROM = os.environ["EMAIL_FROM"]
+# Linked from roster emails, so people land straight on the roster.
+ROSTER_URL = os.environ["ROSTER_URL"]
 
 # -- Application ---------------------------------------------------------------
 EXPIRY_WARNING_DAYS = int(os.environ["EXPIRY_WARNING_DAYS"])
@@ -61,7 +63,7 @@ ROSTER_SESSION_HOURS = 12
 ROSTER_REMEMBER_DEVICE_DAYS = 30
 ROSTER_FREEZE_DAYS = 14
 # Reminders fall on days whose count to the freeze divides by this.
-ROSTER_REMINDER_EVERY_DAYS = 3
+ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 
 # A reason on the grid is a sentence, not an essay, and it is shown to everyone.
 ROSTER_COMMENT_MAX_LENGTH = 200

@@ -6,6 +6,7 @@ with HTML and plain text templates.
 
 import html
 import logging
+from datetime import date
 from urllib.parse import urljoin
 
 import resend
@@ -15,6 +16,7 @@ from app.config import (
     EMAIL_FROM,
     RESEND_API_KEY,
     ROSTER_CODE_TTL_MINUTES,
+    ROSTER_URL,
 )
 from app.models.notifications import NotificationBatch
 
@@ -279,3 +281,106 @@ def send_signin_code_email(email_address: str, name: str, code: str, key: str) -
 
     logger.info("Sign-in code sent to %s (id: %s)", email_address, sent.get("id"))
     return True
+
+
+def _roster_email(
+    to: str, subject: str, paragraphs: list[str]
+) -> resend.Emails.SendParams:
+    """Build a plain roster email that ends with a link to the roster.
+
+    Args:
+        to: Recipient address.
+        subject: Subject line.
+        paragraphs: Body text, escaped here for the HTML part.
+
+    Returns:
+        Resend send parameters.
+    """
+    paragraphs = [*paragraphs, f"Open the roster: {ROSTER_URL}"]
+    return {
+        "from": EMAIL_FROM,
+        "to": [to],
+        "subject": subject,
+        "html": "".join(f"<p>{html.escape(p)}</p>" for p in paragraphs),
+        "text": "\n\n".join(paragraphs),
+    }
+
+
+def roster_reminder_email(
+    to: str, name: str, month: str, blanks: int, freeze_at: date
+) -> resend.Emails.SendParams:
+    """Build the reminder for someone with dates still blank.
+
+    Args:
+        to: Their address.
+        name: Their name.
+        month: Month in YYYY-MM form.
+        blanks: How many dates they have not answered.
+        freeze_at: When the month freezes.
+
+    Returns:
+        Resend send parameters.
+    """
+    when = date.fromisoformat(f"{month}-01").strftime("%B %Y")
+    return _roster_email(
+        to,
+        f"Your {when} roster needs your dates",
+        [
+            f"Hello {name},",
+            f"You have {blanks} date{'s' if blanks != 1 else ''} with no answer "
+            f"on the {when} roster. Please fill them in "
+            f"before it freezes on {freeze_at:%d %b}.",
+        ],
+    )
+
+
+def roster_missing_email(
+    to: str, month: str, names: list[str]
+) -> resend.Emails.SendParams:
+    """Build the freeze-day email telling an admin who never answered.
+
+    Args:
+        to: The admin's address.
+        month: Month in YYYY-MM form.
+        names: Everyone still with a blank date.
+
+    Returns:
+        Resend send parameters.
+    """
+    when = date.fromisoformat(f"{month}-01").strftime("%B %Y")
+    return _roster_email(
+        to,
+        f"The {when} roster has frozen with gaps",
+        [
+            f"The {when} roster froze today. These people left dates blank:",
+            ", ".join(names),
+        ],
+    )
+
+
+def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:
+    """Send up to 100 emails in one Resend call.
+
+    Args:
+        emails: The emails to send.
+        idempotency_key: Stops a rerun with the same emails sending them twice.
+
+    Returns:
+        Resend's per-email validation errors, each with the index it refers to.
+
+    Raises:
+        EmailServiceError: If the call fails.
+    """
+    # Permissive, so one bad address from STARS does not stop everyone else's.
+    options: resend.Batch.SendOptions = {
+        "idempotency_key": idempotency_key,
+        "batch_validation": "permissive",
+    }
+    try:
+        sent = resend.Batch.send(emails, options)
+    except Exception as e:
+        logger.error("Error sending email batch %s: %s", idempotency_key, e)
+        raise EmailServiceError(f"Failed to send email batch: {e}") from e
+
+    logger.info("Sent email batch %s of %d", idempotency_key, len(emails))
+    return sent.get("errors") or []

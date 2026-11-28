@@ -1,4 +1,4 @@
-"""Sign-in codes and sessions for the roster."""
+"""Sign-in codes, sessions and the people cache for the roster."""
 
 import asyncio
 import hashlib
@@ -22,8 +22,8 @@ from app.config import (
     ROSTER_SESSIONS_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
-from app.models.roster import RosterCode, RosterPerson, RosterSession
-from app.services import cloud_tasks, database, email_service
+from app.models.roster import Role, RosterCode, RosterPerson, RosterSession
+from app.services import cloud_tasks, database, email_service, stars_client
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,65 @@ async def list_people(include_inactive: bool = False) -> list[RosterPerson]:
     ]
     kept = [person for person in people if person.is_active or include_inactive]
     return sorted(kept, key=lambda person: person.name)
+
+
+async def sync_people() -> tuple[int, int]:
+    """Copy the squadron from STARS into the people cache, marking leavers inactive.
+
+    Returns:
+        How many people were synced, and how many were newly marked inactive.
+
+    Raises:
+        StarsAPIError: If STARS cannot be read.
+    """
+    people = await asyncio.to_thread(
+        stars_client.get_people_for_unit, STARS_ORG_UNIT_ID
+    )
+    if not people:
+        # An error log, so the alert fires instead of the squadron being wiped.
+        logger.error("STARS returned nobody, people cache left as it was")
+        return 0, 0
+
+    users = await asyncio.to_thread(
+        stars_client.get_users, [p.user_id for p in people if p.user_id]
+    )
+    emails = {user.id: user.email for user in users}
+
+    col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
+    for person in people:
+        record = RosterPerson(
+            squadron_id=STARS_ORG_UNIT_ID,
+            person_id=person.id,
+            name=person.name,
+            email=emails.get(person.user_id),
+            initials=person.initials,
+            rank=person.rank,
+            instruct_cat=person.instruct_cat,
+        )
+        # role is excluded and merge is on, so a rerun keeps admins still in STARS.
+        document = record.model_dump(by_alias=True, exclude={"role"})
+        await col.document(person_key(person.id)).set(document, merge=True)
+
+    # Kept, not deleted, so their answers stay on the grids they filled in.
+    seen = {person_key(person.id) for person in people}
+    query = col.where(filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID))
+    departed = [
+        doc.reference
+        async for doc in query.stream()
+        if doc.id not in seen and (doc.to_dict() or {}).get("isActive", True)
+    ]
+    for reference in departed:
+        # Their name stays for old answers; their address and admin rights go.
+        await reference.update(
+            {
+                "isActive": False,
+                "role": Role.MEMBER.value,
+                "email": firestore.DELETE_FIELD,
+            }
+        )
+
+    logger.info("Synced %d people, %d newly inactive", len(people), len(departed))
+    return len(people), len(departed)
 
 
 async def _take_request_allowance(person_id: str, now: datetime) -> None:

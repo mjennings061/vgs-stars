@@ -1,4 +1,4 @@
-"""Behavioural tests for the reminder dry run Cloud Scheduler calls each day."""
+"""Behavioural tests for the reminder job Cloud Scheduler calls each day."""
 
 # pylint: disable=redefined-outer-name  # pytest fixtures shadow their own names
 
@@ -6,6 +6,7 @@ import os
 from datetime import date, timedelta
 
 import pytest
+import resend
 
 from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
@@ -13,7 +14,15 @@ from app.config import (
     STARS_ORG_UNIT_ID,
 )
 from app.services import roster_months
-from tests.conftest import ADMIN_ID, ADMIN_NAME, HEADERS, JOBS_KEY, MEMBER_ID
+from tests.conftest import (
+    ADMIN_EMAIL,
+    ADMIN_ID,
+    ADMIN_NAME,
+    HEADERS,
+    JOBS_KEY,
+    MEMBER_ID,
+    MEMBER_NAME,
+)
 
 pytestmark = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -68,6 +77,12 @@ def freeze_in(seed, mocker):
     return _open
 
 
+@pytest.fixture
+def batch(mocker):
+    """Record the Resend batch call instead of sending it."""
+    return mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+
+
 def _run(client) -> dict:
     """Call the job as Cloud Scheduler does.
 
@@ -82,27 +97,35 @@ def _run(client) -> dict:
     return response.json()
 
 
-def test_a_reminder_day_lists_only_people_with_blanks(client, freeze_in):
+def test_a_reminder_day_emails_only_people_with_blanks(client, freeze_in, batch):
     """Six days out is a reminder day, and only the member left dates blank."""
     freeze_in(6)
 
     body = _run(client)
 
     assert body == {
-        "dryRun": True,
         "reminders": [{"personId": MEMBER_ID, "month": MONTH, "blanks": 2}],
         "adminSummaries": [],
     }
+    emails, options = batch.call_args.args
+    assert [email["to"] for email in emails] == [["arae@example.com"]]
+    assert "2 dates" in emails[0]["text"]
+    assert f"freezes on {TODAY + timedelta(days=6):%d %b}." in emails[0]["text"]
+    assert options == {
+        "idempotency_key": f"batch-roster-reminders/{TODAY}",
+        "batch_validation": "permissive",
+    }
 
 
-def test_no_one_is_reminded_between_reminder_days(client, freeze_in):
-    """Five days out is not a multiple of three, so nobody is listed."""
+def test_no_one_is_reminded_between_reminder_days(client, freeze_in, batch):
+    """Five days out is not a multiple of three, so nothing is sent."""
     freeze_in(5)
 
     assert _run(client)["reminders"] == []
+    batch.assert_not_called()
 
 
-def test_freeze_day_gives_the_admins_a_summary_and_nobody_a_reminder(client, freeze_in):
+def test_freeze_day_emails_the_admins_and_nobody_else(client, freeze_in, batch):
     """On the freeze date the job stops nagging and tells the admins who is missing."""
     freeze_in(0)
 
@@ -110,9 +133,12 @@ def test_freeze_day_gives_the_admins_a_summary_and_nobody_a_reminder(client, fre
 
     assert body["reminders"] == []
     assert body["adminSummaries"] == [{"month": MONTH, "personIds": [MEMBER_ID]}]
+    emails, _ = batch.call_args.args
+    assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
+    assert MEMBER_NAME in emails[0]["text"]
 
 
-def test_a_month_already_frozen_is_left_alone(client, freeze_in):
+def test_a_month_already_frozen_is_left_alone(client, freeze_in, batch):
     """The first run after deploy must not fire for old months."""
     freeze_in(-3)
 
@@ -120,6 +146,7 @@ def test_a_month_already_frozen_is_left_alone(client, freeze_in):
 
     assert body["reminders"] == []
     assert body["adminSummaries"] == []
+    batch.assert_not_called()
 
 
 @pytest.mark.usefixtures("seed")

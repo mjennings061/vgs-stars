@@ -1,13 +1,11 @@
-"""Who is due a reminder to fill in their dates, and which admin summaries are due.
-
-Nothing is sent yet. The emails come with issue #26; until then this is a dry run.
-"""
+"""Who is due a reminder to fill in their dates, and which admin summaries are due."""
 
 import logging
 from dataclasses import dataclass
 from datetime import date
 
 from app.config import ROSTER_REMINDER_EVERY_DAYS
+from app.models.roster import Role
 from app.services import roster_auth, roster_availability, roster_months
 
 logger = logging.getLogger(__name__)
@@ -18,8 +16,11 @@ class Reminder:
     """A person with blank dates on a month that has not frozen yet."""
 
     person_id: str
+    name: str
+    email: str
     month: str
     blanks: int
+    freeze_at: date
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,8 @@ class AdminSummary:
 
     month: str
     person_ids: list[str]
+    names: list[str]
+    admin_emails: list[str]
 
 
 def is_due(today: date, freeze_at: date) -> bool:
@@ -45,7 +48,7 @@ def is_due(today: date, freeze_at: date) -> bool:
 
 
 async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
-    """Work out today's reminders and admin summaries, sending nothing.
+    """Work out today's reminders and admin summaries.
 
     Args:
         today: Today in the UK.
@@ -59,6 +62,7 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
         return [], []
 
     people = await roster_auth.list_people()
+    admin_emails = [p.email for p in people if p.role == Role.ADMIN and p.email]
     reminders: list[Reminder] = []
     summaries: list[AdminSummary] = []
     for month in sorted(due, key=lambda m: m.month):
@@ -76,7 +80,15 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
         missing = [person for person in people if blanks[person.person_id]]
 
         if month.freeze_at == today:
-            summaries.append(AdminSummary(month.month, [p.person_id for p in missing]))
+            if missing:
+                summaries.append(
+                    AdminSummary(
+                        month.month,
+                        [p.person_id for p in missing],
+                        [p.name for p in missing],
+                        admin_emails,
+                    )
+                )
             continue
         for person in missing:
             if not person.email:
@@ -87,6 +99,13 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
                 )
                 continue
             reminders.append(
-                Reminder(person.person_id, month.month, blanks[person.person_id])
+                Reminder(
+                    person.person_id,
+                    person.name,
+                    person.email,
+                    month.month,
+                    blanks[person.person_id],
+                    month.freeze_at,
+                )
             )
     return reminders, summaries
