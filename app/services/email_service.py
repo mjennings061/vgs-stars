@@ -321,14 +321,14 @@ def roster_reminder_email(
     Returns:
         Resend send parameters.
     """
-    when = date.fromisoformat(f"{month}-01").strftime("%B %Y")
+    start = date.fromisoformat(f"{month}-01")
     return _roster_email(
         to,
-        f"Your {when} roster needs your dates",
+        f"VGS Roster: Your {start:%B} dates are required",
         [
             f"Hello {name},",
             f"You have {blanks} date{'s' if blanks != 1 else ''} with no answer "
-            f"on the {when} roster. Please fill them in "
+            f"on the {start:%B} roster. Please fill them in "
             f"before it freezes on {freeze_at:%d %b}.",
         ],
     )
@@ -347,7 +347,7 @@ def roster_missing_email(
     Returns:
         Resend send parameters.
     """
-    when = date.fromisoformat(f"{month}-01").strftime("%B %Y")
+    when = date.fromisoformat(f"{month}-01").strftime("%B")
     return _roster_email(
         to,
         f"The {when} roster has frozen with gaps",
