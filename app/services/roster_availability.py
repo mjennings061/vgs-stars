@@ -1,6 +1,6 @@
 """Who said what about each flying date, one document per person per month."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
 from google.cloud import firestore
@@ -9,6 +9,7 @@ from google.cloud.firestore_v1 import FieldFilter
 from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
     ROSTER_CHANGES_COLLECTION,
+    ROSTER_HISTORY_DAYS,
     STARS_ORG_UNIT_ID,
 )
 from app.models.roster import (
@@ -160,6 +161,8 @@ async def save(
         _key(month, person_id)
     )
     changes = database.get_collection(ROSTER_CHANGES_COLLECTION)
+    # Set only once a change closes, as a timestamp so TTL can read it.
+    expire_at = entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS)
 
     def change(state: ChangeState, current: RosterEntry | None = None) -> RosterChange:
         """Log this write in the given state, and what it replaces if pending."""
@@ -167,7 +170,7 @@ async def save(
             squadron_id=STARS_ORG_UNIT_ID,
             month=month,
             person_id=person_id,
-            date=day,
+            date=date.fromisoformat(day),
             from_status=current.status if current else None,
             from_part=current.part if current else None,
             to_status=entry.status,
@@ -227,11 +230,15 @@ async def save(
                     "decidedBy": entry.updated_by,
                     "decidedByName": entry.updated_by_name,
                     "decidedAt": entry.updated_at.isoformat(),
+                    "expireAt": expire_at,
                 },
             )
         _write_entry(transaction, month, person_id, day, entry)
         # Appended, never updated, so an overwritten answer stays on the record.
-        transaction.set(changes.document(), _dump(change(ChangeState.APPROVED)))
+        transaction.set(
+            changes.document(),
+            {**_dump(change(ChangeState.APPROVED)), "expireAt": expire_at},
+        )
         return None
 
     return await write(client.transaction())
@@ -301,6 +308,7 @@ async def decide(
                 "decidedByName": decided_by_name,
                 "decidedAt": now.isoformat(),
                 "decisionComment": comment,
+                "expireAt": now + timedelta(days=ROSTER_HISTORY_DAYS),
             },
         )
 

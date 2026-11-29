@@ -1,12 +1,13 @@
 """Day notes for the roster: the boxes admins fill in above each flying date."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from google.cloud import firestore
 
 from app.config import (
     ROSTER_DAY_EDITS_COLLECTION,
     ROSTER_DAYS_COLLECTION,
+    ROSTER_HISTORY_DAYS,
     STARS_ORG_UNIT_ID,
 )
 from app.models.roster import RosterDay
@@ -56,17 +57,25 @@ async def save(
         if not changed:
             return
 
+        now = datetime.now(UTC)
         stamp = {
             "squadronId": STARS_ORG_UNIT_ID,
             "date": day.isoformat(),
             "updatedBy": updated_by,
             "updatedByName": updated_by_name,
-            "updatedAt": datetime.now(UTC).isoformat(),
+            "updatedAt": now.isoformat(),
         }
         # Merging writes only these boxes, so two admins cannot wipe each other's.
         transaction.set(ref, {**changed, **stamp}, merge=True)
-        # Appended, never updated, so a cleared note stays on the record.
-        transaction.set(edits.document(), {**stamp, "changes": changed})
+        # Appended, never updated; expireAt must be a timestamp for TTL to delete it.
+        transaction.set(
+            edits.document(),
+            {
+                **stamp,
+                "changes": changed,
+                "expireAt": now + timedelta(days=ROSTER_HISTORY_DAYS),
+            },
+        )
 
     await write(database.get_client().transaction())
 

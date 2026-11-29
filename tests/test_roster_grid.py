@@ -5,7 +5,7 @@
 
 import asyncio
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -352,6 +352,8 @@ def test_an_overwritten_answer_stays_on_the_record(client, open_month, member_au
     )
     assert [row["toStatus"] for row in rows] == ["Y", "N"]
     assert [row["updatedBy"] for row in rows] == [MEMBER_ID, MEMBER_ID]
+    # TTL only reads native timestamps, so a string here would never expire.
+    assert all(isinstance(row["expireAt"], datetime) for row in rows)
     assert _row(client, MEMBER_ID)["entries"][SATURDAY]["status"] == "N"
 
 
@@ -508,6 +510,18 @@ def test_an_admin_write_supersedes_a_pending_change(client, admin_auth, member_a
         ).status_code
         == 409
     )
+
+
+def test_a_pending_change_only_expires_once_decided(
+    client, frozen_month, admin_auth, member_auth
+):
+    """TTL must not delete a change the grid still points at."""
+    change_id = _request_change(client, admin_auth, member_auth)
+    ref = frozen_month.collection(ROSTER_CHANGES_COLLECTION).document(change_id)
+    assert "expireAt" not in ref.get().to_dict()
+    url = f"/roster/changes/{change_id}/approve"
+    assert client.post(url, headers=admin_auth).status_code == 200
+    assert isinstance(ref.get().get("expireAt"), datetime)
 
 
 @pytest.mark.usefixtures("frozen_month")
