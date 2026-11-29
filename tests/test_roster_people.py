@@ -13,8 +13,7 @@ from app.config import ROSTER_PEOPLE_COLLECTION, STARS_ORG_UNIT_ID
 from app.models.roster import Role
 from app.models.stars import Person, User
 from app.services import stars_client
-from scripts.roster_people import seed_people
-from tests.conftest import deactivate
+from tests.conftest import ADMIN_EMAIL, JOBS_KEY, deactivate
 
 needs_emulator = pytest.mark.skipif(
     "FIRESTORE_EMULATOR_HOST" not in os.environ,
@@ -64,9 +63,10 @@ def test_unusable_record_is_skipped_not_fatal(stars):
     """One person with no STARS account must not cost the whole squadron."""
     stars([_record("p-1", "J Doe"), {"id": "p-2", "name": "No Account"}])
 
-    people = stars_client.get_people_for_unit(STARS_ORG_UNIT_ID)
+    people, unreadable = stars_client.get_people_for_unit(STARS_ORG_UNIT_ID)
 
     assert [person.id for person in people] == ["p-1"]
+    assert unreadable == {"p-2"}
 
 
 def test_ended_posting_is_not_on_the_unit(stars):
@@ -81,7 +81,7 @@ def test_ended_posting_is_not_on_the_unit(stars):
         ]
     )
 
-    people = stars_client.get_people_for_unit(STARS_ORG_UNIT_ID)
+    people, _ = stars_client.get_people_for_unit(STARS_ORG_UNIT_ID)
 
     assert [person.id for person in people] == ["p-1", "p-3"]
 
@@ -106,7 +106,7 @@ def _stars_lists(mocker, *person_ids: str) -> None:
     mocker.patch.object(
         stars_client,
         "get_people_for_unit",
-        return_value=[Person(**_record(pid, pid)) for pid in person_ids],
+        return_value=([Person(**_record(pid, pid)) for pid in person_ids], set()),
     )
     mocker.patch.object(
         stars_client,
@@ -125,11 +125,11 @@ def _stars_lists(mocker, *person_ids: str) -> None:
 
 
 @needs_emulator
-def test_sync_marks_leavers_inactive_and_keeps_roles(seed, mocker):
+def test_sync_marks_leavers_inactive_and_keeps_roles(client, seed, mocker):
     """A rerun keeps whoever left as inactive, without disturbing the admins."""
     _stars_lists(mocker, "p-1043")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
     # p-2210 was seeded by the fixture and STARS no longer lists them.
@@ -141,28 +141,28 @@ def test_sync_marks_leavers_inactive_and_keeps_roles(seed, mocker):
 
 
 @needs_emulator
-def test_a_leaver_loses_their_email_and_admin_role(seed, mocker):
-    """Nothing is kept that could email them or let them back in as an admin."""
+def test_a_leaver_loses_their_email_but_keeps_their_role(client, seed, mocker):
+    """Inactive stops sign-in; the role stays so a STARS blip never demotes."""
     _stars_lists(mocker, "p-2210")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     leaver = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-1043"
     )
     record = leaver.get().to_dict()
     assert record["isActive"] is False
-    assert record["role"] == Role.MEMBER.value
+    assert record["role"] == Role.ADMIN.value
     assert "email" not in record
 
 
 @needs_emulator
-def test_sync_brings_back_someone_who_rejoins(seed, mocker):
+def test_sync_brings_back_someone_who_rejoins(client, seed, mocker):
     """Back on the unit in STARS means back on the roster."""
     deactivate(seed, "p-2210")
     _stars_lists(mocker, "p-1043", "p-2210")
 
-    seed_people()
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
     member = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
         f"{STARS_ORG_UNIT_ID}:p-2210"
@@ -171,12 +171,35 @@ def test_sync_brings_back_someone_who_rejoins(seed, mocker):
 
 
 @needs_emulator
-def test_sync_refuses_to_wipe_on_an_empty_stars_answer(seed, mocker):
+def test_sync_refuses_to_wipe_on_an_empty_stars_answer(client, seed, mocker):
     """A bad STARS response must not delete the squadron and its admins."""
-    mocker.patch.object(stars_client, "get_people_for_unit", return_value=[])
+    mocker.patch.object(stars_client, "get_people_for_unit", return_value=([], set()))
 
-    seed_people()
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
+    assert response.json() == {"synced": 0, "deactivated": 0}
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
-    assert people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().exists
-    assert people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().exists
+    admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
+    assert admin["role"] == Role.ADMIN.value
+    assert admin["email"] == ADMIN_EMAIL
+    assert admin.get("isActive", True) is True
+
+
+@needs_emulator
+def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
+    """An unreadable person stays active, and a missing email keeps the stored one."""
+    mocker.patch.object(
+        stars_client,
+        "get_people_for_unit",
+        return_value=([Person(**_record("p-1043", "p-1043"))], {"p-2210"}),
+    )
+    mocker.patch.object(stars_client, "get_users", return_value=[])
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.json() == {"synced": 1, "deactivated": 0}
+    people = seed.collection(ROSTER_PEOPLE_COLLECTION)
+    admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
+    assert admin["email"] == ADMIN_EMAIL
+    member = people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().to_dict()
+    assert member.get("isActive", True) is True

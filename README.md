@@ -80,21 +80,20 @@ page. Where the code disagrees with it, the page wins.
 
 ### First-time setup
 
-The roster shows nobody until you copy the squadron over from STARS:
+The roster shows nobody until the squadron is copied over from STARS. The
+`roster-sync-people` job below does this nightly; to run it now:
 
 ```bash
-set -a; . ./.env; set +a
-poetry run python scripts/roster_people.py
+gcloud scheduler jobs run roster-sync-people --project=vgs-stars-dev --location=europe-west2
 ```
 
-The first line loads your `.env`, which the script needs and does not read on
-its own. The script then copies everyone in your unit, along with their rank,
-initials and instructor category. Run it again whenever people join or leave.
+It copies everyone in your unit with their rank, initials and instructor
+category, and marks anyone who has left as inactive.
 
 Next, choose who can run the roster. In the Firestore console, open the
 `roster_people` collection and set `role` to `admin` on each of them. Admins
 are the only ones who can create a month, change its dates, or set someone
-else's availability. Running the script again will not undo this.
+else's availability. The sync never changes `role`.
 
 ## Testing
 
@@ -155,9 +154,25 @@ The API is designed to be triggered externally. Example schedulers:
 - **AWS EventBridge + Lambda** - Scheduled Lambda invokes the API
 - **Cron job** - `curl` command in crontab
 
+The roster jobs are set up once with:
+
+```bash
+SERVICE_URL=$(gcloud run services describe vgs-stars-api --project=vgs-stars-dev --region=europe-west2 --format='value(status.url)')
+ROSTER_JOBS_API_KEY=$(gcloud secrets versions access latest --secret=roster-jobs-api-key --project=vgs-stars-dev)
+for job in "roster-sync-people 0 6 sync-people" "roster-reminders 0 9 reminders"; do
+  set -- $job
+  gcloud scheduler jobs create http "$1" --project=vgs-stars-dev --location=europe-west2 \
+    --schedule="$2 $3 * * *" --time-zone=Europe/London --http-method=POST \
+    --uri="$SERVICE_URL/roster/tasks/$4" --headers="X-API-Key=$ROSTER_JOBS_API_KEY" \
+    --attempt-deadline=180s --max-retry-attempts=3 --min-backoff=5m
+done
+```
+
+Every `ROSTER_REMINDER_EVERY_DAYS` (3) days, anyone with blank dates gets one email; on freeze day the admins get the list.
+
 ## Alerting
 
-An email is sent to the owner whenever `vgs-stars-api` logs an error. Set up once with:
+An email is sent to the owner whenever `vgs-stars-api` logs an error or a scheduled job fails. Set up once with:
 
 ```bash
 gcloud alpha monitoring channels create --project=vgs-stars-dev \
@@ -171,9 +186,8 @@ conditions:
 - displayName: ERROR log entry
   conditionMatchedLog:
     filter: |
-      resource.type="cloud_run_revision"
-      resource.labels.service_name="vgs-stars-api"
-      severity>=ERROR
+      (resource.type="cloud_scheduler_job" OR (resource.type="cloud_run_revision"
+      AND resource.labels.service_name="vgs-stars-api")) AND severity>=ERROR
 alertStrategy:
   notificationRateLimit:
     period: 300s

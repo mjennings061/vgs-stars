@@ -5,7 +5,9 @@ with HTML and plain text templates.
 """
 
 import html
+import itertools
 import logging
+from datetime import date
 from urllib.parse import urljoin
 
 import resend
@@ -15,6 +17,7 @@ from app.config import (
     EMAIL_FROM,
     RESEND_API_KEY,
     ROSTER_CODE_TTL_MINUTES,
+    ROSTER_URL,
 )
 from app.models.notifications import NotificationBatch
 
@@ -279,3 +282,117 @@ def send_signin_code_email(email_address: str, name: str, code: str, key: str) -
 
     logger.info("Sign-in code sent to %s (id: %s)", email_address, sent.get("id"))
     return True
+
+
+def _roster_email(
+    to: str, subject: str, paragraphs: list[str]
+) -> resend.Emails.SendParams:
+    """Build a plain roster email that ends with a link to the roster.
+
+    Args:
+        to: Recipient address.
+        subject: Subject line.
+        paragraphs: Body text, escaped here for the HTML part.
+
+    Returns:
+        Resend send parameters.
+    """
+    paragraphs = [*paragraphs, f"Open the roster: {ROSTER_URL}"]
+    return {
+        "from": EMAIL_FROM,
+        "to": [to],
+        "subject": subject,
+        "html": "".join(f"<p>{html.escape(p)}</p>" for p in paragraphs),
+        "text": "\n\n".join(paragraphs),
+    }
+
+
+def roster_reminder_email(
+    to: str, name: str, gaps: list[tuple[str, int, date]]
+) -> resend.Emails.SendParams:
+    """Build the reminder for someone with dates still blank.
+
+    Args:
+        to: Their address.
+        name: Their name.
+        gaps: Each month or course title, its blank dates and when it freezes.
+
+    Returns:
+        Resend send parameters.
+    """
+    return _roster_email(
+        to,
+        "VGS Roster: Your dates are required",
+        [
+            f"Hello {name},",
+            "These rosters have dates with no answer. "
+            "Please fill them in before each one freezes:",
+            *(
+                f"{title}: {blanks} date{'s' if blanks != 1 else ''}, "
+                f"freezes {freeze_at:%d %b}"
+                for title, blanks, freeze_at in gaps
+            ),
+        ],
+    )
+
+
+def roster_missing_email(
+    to: str, title: str, names: list[str]
+) -> resend.Emails.SendParams:
+    """Build the freeze-day email telling an admin who never answered.
+
+    Args:
+        to: The admin's address.
+        title: The month or course that froze.
+        names: Everyone still with a blank date.
+
+    Returns:
+        Resend send parameters.
+    """
+    # The title stays out of the subject, so admin-typed text never reaches a header.
+    return _roster_email(
+        to,
+        "VGS Roster: A roster has frozen with gaps",
+        [
+            f"The {title} roster froze today. These people left dates blank:",
+            ", ".join(names),
+        ],
+    )
+
+
+def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:
+    """Send emails in Resend batches of 100, its limit per call.
+
+    Args:
+        emails: The emails to send.
+        idempotency_key: Stops a rerun with the same emails sending them twice.
+
+    Returns:
+        Resend's per-email validation errors, each with the index it refers to.
+
+    Raises:
+        EmailServiceError: If a call fails.
+    """
+    errors = []
+    for i, chunk in enumerate(itertools.batched(emails, 100)):
+        key = f"{idempotency_key}/{i}"
+        # Permissive, so one bad address from STARS does not stop everyone else's.
+        options: resend.Batch.SendOptions = {
+            "idempotency_key": key,
+            "batch_validation": "permissive",
+        }
+        try:
+            sent = resend.Batch.send(list(chunk), options)
+        except Exception as e:
+            # A rerun with changed data cannot resend, so this slice already went.
+            if getattr(e, "error_type", None) == "invalid_idempotent_request":
+                logger.warning("Email batch %s already sent today", key)
+                continue
+            logger.error("Error sending email batch %s: %s", key, e)
+            raise EmailServiceError(f"Failed to send email batch: {e}") from e
+        errors += [
+            {**error, "index": error["index"] + i * 100}
+            for error in sent.get("errors") or []
+        ]
+        logger.info("Sent email batch %s of %d", key, len(chunk))
+    return errors

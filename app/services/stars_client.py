@@ -205,14 +205,14 @@ def get_user_from_resource(person_id: str) -> User:
     return user
 
 
-def get_people_for_unit(unit_id: str) -> list[Person]:
+def get_people_for_unit(unit_id: str) -> tuple[list[Person], set[str]]:
     """Retrieve every person on a unit, with the fields the roster needs.
 
     Args:
         unit_id: Organisation unit ID.
 
     Returns:
-        List of Person objects for the unit, empty if it has nobody on it.
+        The unit's current people, and the ids of records that could not be read.
 
     Raises:
         StarsAPIError: If either API request fails.
@@ -230,7 +230,7 @@ def get_people_for_unit(unit_id: str) -> list[Person]:
         ids = [person["id"] for person in listing.json().get("data", [])]
         if not ids:
             logger.warning("No people found for unit %s", unit_id)
-            return []
+            return [], set()
 
         # ponytail: one batched call, fine for a squadron, split it past ~500 ids.
         detail = requests.get(
@@ -243,12 +243,14 @@ def get_people_for_unit(unit_id: str) -> list[Person]:
         raise StarsAPIError(f"Failed to fetch unit personnel: {e}") from e
 
     # One unusable record must not cost the whole squadron, so skip it instead.
-    people = []
+    people, unreadable = [], set()
     for record in records:
         try:
             people.append(Person(**record))
         except ValidationError:
-            logger.warning("Skipping unusable STARS person %s", record.get("id"))
+            # An error so the alert fires; the sync treats them as still on the unit.
+            logger.error("Unusable STARS person %s", record.get("id"))
+            unreadable.add(str(record.get("id")))
 
     # A posting that has ended is not on the unit; astimezone copes with no offset.
     now = datetime.now(UTC)
@@ -261,7 +263,7 @@ def get_people_for_unit(unit_id: str) -> list[Person]:
     logger.info(
         "Retrieved %d of %d people for unit %s", len(current), len(records), unit_id
     )
-    return current
+    return current, unreadable
 
 
 def get_users(user_ids: list[str]) -> list[User]:
@@ -291,6 +293,12 @@ def get_users(user_ids: list[str]) -> list[User]:
         logger.error("Failed to fetch %d users: %s", len(user_ids), e)
         raise StarsAPIError(f"Failed to fetch user data: {e}") from e
 
-    users = [User(**user) for user in response.json().get("data", [])]
+    users = []
+    for record in response.json().get("data", []):
+        try:
+            users.append(User(**record))
+        except ValidationError:
+            # Fail loud for this one user, so everyone else still syncs.
+            logger.error("Unusable STARS user %s", record.get("id"))
     logger.debug("Retrieved %d of %d users", len(users), len(user_ids))
     return users

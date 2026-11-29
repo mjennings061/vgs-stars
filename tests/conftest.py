@@ -18,7 +18,9 @@ os.environ.setdefault(
 os.environ.setdefault("DATABASE_USERS_COLLECTION", "users")
 os.environ.setdefault("RESEND_API_KEY", "test_resend_key")
 os.environ.setdefault("EMAIL_FROM", "Test Sender <test@example.com>")
+os.environ.setdefault("ROSTER_URL", "https://roster.example.com")
 os.environ.setdefault("EXPIRY_WARNING_DAYS", "30")
+os.environ.setdefault("ROSTER_REMINDER_EVERY_DAYS", "3")
 os.environ.setdefault("LOG_LEVEL", "INFO")
 os.environ.setdefault("API_KEY_HEADER_NAME", "X-API-Key")
 os.environ.setdefault(
