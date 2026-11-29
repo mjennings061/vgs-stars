@@ -5,6 +5,7 @@ with HTML and plain text templates.
 """
 
 import html
+import itertools
 import logging
 from datetime import date
 from urllib.parse import urljoin
@@ -307,59 +308,60 @@ def _roster_email(
 
 
 def roster_reminder_email(
-    to: str, name: str, month: str, blanks: int, freeze_at: date
+    to: str, name: str, gaps: list[tuple[str, int, date]]
 ) -> resend.Emails.SendParams:
     """Build the reminder for someone with dates still blank.
 
     Args:
         to: Their address.
         name: Their name.
-        month: Month in YYYY-MM form.
-        blanks: How many dates they have not answered.
-        freeze_at: When the month freezes.
+        gaps: Each month or course title, its blank dates and when it freezes.
 
     Returns:
         Resend send parameters.
     """
-    start = date.fromisoformat(f"{month}-01")
     return _roster_email(
         to,
-        f"VGS Roster: Your {start:%B} dates are required",
+        "VGS Roster: Your dates are required",
         [
             f"Hello {name},",
-            f"You have {blanks} date{'s' if blanks != 1 else ''} with no answer "
-            f"on the {start:%B} roster. Please fill them in "
-            f"before it freezes on {freeze_at:%d %b}.",
+            "These rosters have dates with no answer. "
+            "Please fill them in before each one freezes:",
+            *(
+                f"{title}: {blanks} date{'s' if blanks != 1 else ''}, "
+                f"freezes {freeze_at:%d %b}"
+                for title, blanks, freeze_at in gaps
+            ),
         ],
     )
 
 
 def roster_missing_email(
-    to: str, month: str, names: list[str]
+    to: str, title: str, names: list[str]
 ) -> resend.Emails.SendParams:
     """Build the freeze-day email telling an admin who never answered.
 
     Args:
         to: The admin's address.
-        month: Month in YYYY-MM form.
+        title: The month or course that froze.
         names: Everyone still with a blank date.
 
     Returns:
         Resend send parameters.
     """
-    when = date.fromisoformat(f"{month}-01").strftime("%B")
+    # The title stays out of the subject, so admin-typed text never reaches a header.
     return _roster_email(
         to,
-        f"The {when} roster has frozen with gaps",
+        "VGS Roster: A roster has frozen with gaps",
         [
-            f"The {when} roster froze today. These people left dates blank:",
+            f"The {title} roster froze today. These people left dates blank:",
             ", ".join(names),
         ],
     )
 
 
 def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:
-    """Send up to 100 emails in one Resend call.
+    """Send emails in Resend batches of 100, its limit per call.
 
     Args:
         emails: The emails to send.
@@ -369,18 +371,28 @@ def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> 
         Resend's per-email validation errors, each with the index it refers to.
 
     Raises:
-        EmailServiceError: If the call fails.
+        EmailServiceError: If a call fails.
     """
-    # Permissive, so one bad address from STARS does not stop everyone else's.
-    options: resend.Batch.SendOptions = {
-        "idempotency_key": idempotency_key,
-        "batch_validation": "permissive",
-    }
-    try:
-        sent = resend.Batch.send(emails, options)
-    except Exception as e:
-        logger.error("Error sending email batch %s: %s", idempotency_key, e)
-        raise EmailServiceError(f"Failed to send email batch: {e}") from e
-
-    logger.info("Sent email batch %s of %d", idempotency_key, len(emails))
-    return sent.get("errors") or []
+    errors = []
+    for i, chunk in enumerate(itertools.batched(emails, 100)):
+        key = f"{idempotency_key}/{i}"
+        # Permissive, so one bad address from STARS does not stop everyone else's.
+        options: resend.Batch.SendOptions = {
+            "idempotency_key": key,
+            "batch_validation": "permissive",
+        }
+        try:
+            sent = resend.Batch.send(list(chunk), options)
+        except Exception as e:
+            # A rerun with changed data cannot resend, so this slice already went.
+            if getattr(e, "error_type", None) == "invalid_idempotent_request":
+                logger.warning("Email batch %s already sent today", key)
+                continue
+            logger.error("Error sending email batch %s: %s", key, e)
+            raise EmailServiceError(f"Failed to send email batch: {e}") from e
+        errors += [
+            {**error, "index": error["index"] + i * 100}
+            for error in sent.get("errors") or []
+        ]
+        logger.info("Sent email batch %s of %d", key, len(chunk))
+    return errors

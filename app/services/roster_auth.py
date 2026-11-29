@@ -22,7 +22,7 @@ from app.config import (
     ROSTER_SESSIONS_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
-from app.models.roster import Role, RosterCode, RosterPerson, RosterSession
+from app.models.roster import RosterCode, RosterPerson, RosterSession
 from app.services import cloud_tasks, database, email_service, stars_client
 
 logger = logging.getLogger(__name__)
@@ -103,7 +103,7 @@ async def sync_people() -> tuple[int, int]:
     Raises:
         StarsAPIError: If STARS cannot be read.
     """
-    people = await asyncio.to_thread(
+    people, unreadable = await asyncio.to_thread(
         stars_client.get_people_for_unit, STARS_ORG_UNIT_ID
     )
     if not people:
@@ -115,6 +115,10 @@ async def sync_people() -> tuple[int, int]:
         stars_client.get_users, [p.user_id for p in people if p.user_id]
     )
     emails = {user.id: user.email for user in users}
+    no_email = [person.id for person in people if person.user_id not in emails]
+    if no_email:
+        # Their last known address is kept, so one bad answer never wipes it.
+        logger.error("No STARS email for %s, stored address kept", no_email)
 
     col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
     for person in people:
@@ -128,11 +132,12 @@ async def sync_people() -> tuple[int, int]:
             instruct_cat=person.instruct_cat,
         )
         # role is excluded and merge is on, so a rerun keeps admins still in STARS.
-        document = record.model_dump(by_alias=True, exclude={"role"})
+        skip = {"role"} if person.user_id in emails else {"role", "email"}
+        document = record.model_dump(by_alias=True, exclude=skip)
         await col.document(person_key(person.id)).set(document, merge=True)
 
     # Kept, not deleted, so their answers stay on the grids they filled in.
-    seen = {person_key(person.id) for person in people}
+    seen = {person_key(pid) for pid in [*(p.id for p in people), *unreadable]}
     query = col.where(filter=FieldFilter("squadronId", "==", STARS_ORG_UNIT_ID))
     departed = [
         doc.reference
@@ -140,14 +145,10 @@ async def sync_people() -> tuple[int, int]:
         if doc.id not in seen and (doc.to_dict() or {}).get("isActive", True)
     ]
     for reference in departed:
-        # Their name stays for old answers; their address and admin rights go.
-        await reference.update(
-            {
-                "isActive": False,
-                "role": Role.MEMBER.value,
-                "email": firestore.DELETE_FIELD,
-            }
-        )
+        # Name and role stay for old answers and a return; the address goes.
+        await reference.update({"isActive": False, "email": firestore.DELETE_FIELD})
+    if departed:
+        logger.warning("Marked inactive: %s", [ref.id for ref in departed])
 
     logger.info("Synced %d people, %d newly inactive", len(people), len(departed))
     return len(people), len(departed)

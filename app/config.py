@@ -62,8 +62,10 @@ ROSTER_CODE_REQUESTS_PER_HOUR = 3
 ROSTER_SESSION_HOURS = 12
 ROSTER_REMEMBER_DEVICE_DAYS = 30
 ROSTER_FREEZE_DAYS = 14
-# Reminders fall on days whose count to the freeze divides by this.
+# Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
+if ROSTER_REMINDER_EVERY_DAYS < 1:
+    raise ValueError("ROSTER_REMINDER_EVERY_DAYS must be at least 1")
 
 # A reason on the grid is a sentence, not an essay, and it is shown to everyone.
 ROSTER_COMMENT_MAX_LENGTH = 200

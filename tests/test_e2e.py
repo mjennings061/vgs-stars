@@ -102,15 +102,17 @@ def admin_auth():
     months.document(month_key).delete()
     answers.delete()
 
-    store.collection(ROSTER_PEOPLE_COLLECTION).document(
+    person = store.collection(ROSTER_PEOPLE_COLLECTION).document(
         roster_auth.person_key(PERSON_ID)
-    ).set(
+    )
+    person.set(
         {
             "squadronId": STARS_ORG_UNIT_ID,
             "personId": PERSON_ID,
             "name": PERSON_NAME,
             "email": PERSON_EMAIL,
             "role": Role.ADMIN.value,
+            "isActive": True,
         },
         merge=True,
     )
@@ -134,6 +136,8 @@ def admin_auth():
     session.delete()
     months.document(month_key).delete()
     answers.delete()
+    # A test admin must not outlive its run in live Firestore.
+    person.delete()
 
 
 def test_ready():

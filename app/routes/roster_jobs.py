@@ -27,26 +27,14 @@ class SyncPeopleResponse(BaseModel):
     deactivated: int
 
 
-class ReminderResponse(BaseModel):
-    """One person reminded today."""
-
-    model_config = ConfigDict(
-        alias_generator=to_camel, populate_by_name=True, from_attributes=True
-    )
-
-    person_id: str
-    month: str
-    blanks: int
-
-
 class AdminSummaryResponse(BaseModel):
-    """A month freezing today, and who still has blank dates on it."""
+    """A month or course freezing today, and who still has blank dates on it."""
 
     model_config = ConfigDict(
         alias_generator=to_camel, populate_by_name=True, from_attributes=True
     )
 
-    month: str
+    title: str
     person_ids: list[str]
 
 
@@ -55,7 +43,7 @@ class RemindersResponse(BaseModel):
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
-    reminders: list[ReminderResponse]
+    reminders: list[str]
     admin_summaries: list[AdminSummaryResponse]
 
 
@@ -84,21 +72,19 @@ async def send_reminders() -> RemindersResponse:
     reminders, summaries = await roster_reminders.plan(today)
 
     emails = [
-        email_service.roster_reminder_email(
-            r.email, r.name, r.month, r.blanks, r.freeze_at
-        )
-        for r in reminders
+        email_service.roster_reminder_email(r.email, r.name, r.gaps) for r in reminders
     ]
     recipients = [r.person_id for r in reminders]
     for summary in summaries:
         for address in summary.admin_emails:
             emails.append(
                 email_service.roster_missing_email(
-                    address, summary.month, summary.names
+                    address, summary.title, summary.names
                 )
             )
-            recipients.append(f"admin summary {summary.month}")
+            recipients.append(f"admin summary {summary.title}")
 
+    errors = []
     if emails:
         try:
             # A thread, so a slow Resend does not stall every other request.
@@ -118,10 +104,8 @@ async def send_reminders() -> RemindersResponse:
                 error["message"],
             )
 
-    logger.info(
-        "Sent %d reminders and %d admin summaries", len(reminders), len(summaries)
-    )
+    logger.info("Sent %d of %d emails", len(emails) - len(errors), len(emails))
     return RemindersResponse(
-        reminders=[ReminderResponse.model_validate(r) for r in reminders],
+        reminders=[r.person_id for r in reminders],
         admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
     )

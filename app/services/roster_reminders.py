@@ -3,48 +3,53 @@
 import logging
 from dataclasses import dataclass
 from datetime import date
+from typing import NamedTuple
 
 from app.config import ROSTER_REMINDER_EVERY_DAYS
 from app.models.roster import Role
-from app.services import roster_auth, roster_availability, roster_months
+from app.services import roster_auth, roster_availability, roster_courses, roster_months
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class Reminder:
-    """A person with blank dates on a month that has not frozen yet."""
+class Gap(NamedTuple):
+    """Blank dates on one month or course that has not frozen yet."""
 
-    person_id: str
-    name: str
-    email: str
-    month: str
+    title: str
     blanks: int
     freeze_at: date
 
 
 @dataclass(frozen=True)
-class AdminSummary:
-    """Everyone who still had a blank date on the day a month froze."""
+class Reminder:
+    """A person with blank dates on grids that have not frozen yet."""
 
-    month: str
+    person_id: str
+    name: str
+    email: str
+    gaps: list[Gap]
+
+
+@dataclass(frozen=True)
+class AdminSummary:
+    """Everyone who still had a blank date on the day a month or course froze."""
+
+    title: str
     person_ids: list[str]
     names: list[str]
     admin_emails: list[str]
 
 
-def is_due(today: date, freeze_at: date) -> bool:
-    """Say whether today is a reminder day for a month.
+def is_due(today: date) -> bool:
+    """Say whether today is a reminder day, which is the same day for everyone.
 
     Args:
         today: Today in the UK.
-        freeze_at: The date the month freezes on.
 
     Returns:
-        True before the freeze, on days whose count to it divides evenly.
+        True on every ROSTER_REMINDER_EVERY_DAYS-th day.
     """
-    days_left = (freeze_at - today).days
-    return days_left > 0 and days_left % ROSTER_REMINDER_EVERY_DAYS == 0
+    return today.toordinal() % ROSTER_REMINDER_EVERY_DAYS == 0
 
 
 async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
@@ -54,58 +59,63 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
         today: Today in the UK.
 
     Returns:
-        The reminders due, and a summary for each month freezing today.
+        The reminders due, and a summary for each month or course freezing today.
     """
     months = await roster_months.get_months(set(await roster_months.list_months()))
-    due = [m for m in months if m.freeze_at == today or is_due(today, m.freeze_at)]
+    grids = [(f"{roster_months.parse_month(m.month):%B}", m) for m in months]
+    grids += [(course.title, course) for course in await roster_courses.list_courses()]
+    due = [
+        (title, grid)
+        for title, grid in grids
+        if grid.freeze_at == today or (grid.freeze_at > today and is_due(today))
+    ]
     if not due:
         return [], []
 
     people = await roster_auth.list_people()
     admin_emails = [p.email for p in people if p.role == Role.ADMIN and p.email]
-    reminders: list[Reminder] = []
+    # Only dates still to come can be answered, so past blanks are not chased.
+    dates = sorted({day for _, grid in due for day in grid.dates if day >= today})
+    answers = await roster_availability.read_dates(
+        dates, [person.person_id for person in people]
+    )
+    gaps: dict[str, list[Gap]] = {}
     summaries: list[AdminSummary] = []
-    for month in sorted(due, key=lambda m: m.month):
-        answers = await roster_availability.read_dates(
-            month.dates, [person.person_id for person in people]
-        )
-        wanted = {day.isoformat() for day in month.dates}
-        # Any answer counts, TBC included; only a date with no entry is blank.
-        blanks = {
-            person.person_id: len(
-                wanted - answers.get(person.person_id, ({}, {}))[0].keys()
-            )
-            for person in people
-        }
-        missing = [person for person in people if blanks[person.person_id]]
-
-        if month.freeze_at == today:
-            if missing:
-                summaries.append(
-                    AdminSummary(
-                        month.month,
-                        [p.person_id for p in missing],
-                        [p.name for p in missing],
-                        admin_emails,
+    for title, grid in sorted(due, key=lambda item: item[1].freeze_at):
+        wanted = {day.isoformat() for day in grid.dates if day >= today}
+        missing = []
+        for person in people:
+            # Any answer counts, TBC included; only a date with no entry is blank.
+            blanks = len(wanted - answers.get(person.person_id, ({}, {}))[0].keys())
+            if blanks:
+                missing.append(person)
+                if grid.freeze_at > today:
+                    gaps.setdefault(person.person_id, []).append(
+                        Gap(title, blanks, grid.freeze_at)
                     )
-                )
-            continue
-        for person in missing:
-            if not person.email:
-                logger.info(
-                    "Reminder due but no email: person %s, month %s",
-                    person.person_id,
-                    month.month,
-                )
+        if grid.freeze_at == today and missing:
+            if not admin_emails:
+                logger.error("No admin email for the %s freeze summary", title)
                 continue
-            reminders.append(
-                Reminder(
-                    person.person_id,
-                    person.name,
-                    person.email,
-                    month.month,
-                    blanks[person.person_id],
-                    month.freeze_at,
+            summaries.append(
+                AdminSummary(
+                    title,
+                    [p.person_id for p in missing],
+                    [p.name for p in missing],
+                    admin_emails,
                 )
             )
+
+    reminders: list[Reminder] = []
+    for person in people:
+        if person.person_id not in gaps:
+            continue
+        if not person.email:
+            logger.info("Reminder due but no email: person %s", person.person_id)
+            continue
+        reminders.append(
+            Reminder(
+                person.person_id, person.name, person.email, gaps[person.person_id]
+            )
+        )
     return reminders, summaries

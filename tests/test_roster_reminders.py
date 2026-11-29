@@ -10,6 +10,7 @@ import resend
 
 from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
+    ROSTER_COURSES_COLLECTION,
     ROSTER_MONTHS_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
@@ -98,28 +99,26 @@ def _run(client) -> dict:
 
 
 def test_a_reminder_day_emails_only_people_with_blanks(client, freeze_in, batch):
-    """Six days out is a reminder day, and only the member left dates blank."""
+    """TODAY is a reminder day, and only the member left dates blank."""
     freeze_in(6)
 
     body = _run(client)
 
-    assert body == {
-        "reminders": [{"personId": MEMBER_ID, "month": MONTH, "blanks": 2}],
-        "adminSummaries": [],
-    }
+    assert body == {"reminders": [MEMBER_ID], "adminSummaries": []}
     emails, options = batch.call_args.args
     assert [email["to"] for email in emails] == [["arae@example.com"]]
     assert "2 dates" in emails[0]["text"]
-    assert f"freezes on {TODAY + timedelta(days=6):%d %b}." in emails[0]["text"]
+    assert f"freezes {TODAY + timedelta(days=6):%d %b}" in emails[0]["text"]
     assert options == {
-        "idempotency_key": f"batch-roster-reminders/{TODAY}",
+        "idempotency_key": f"batch-roster-reminders/{TODAY}/0",
         "batch_validation": "permissive",
     }
 
 
-def test_no_one_is_reminded_between_reminder_days(client, freeze_in, batch):
-    """Five days out is not a multiple of three, so nothing is sent."""
+def test_no_one_is_reminded_between_reminder_days(client, freeze_in, batch, mocker):
+    """The day after a reminder day sends nothing, whatever the freeze date."""
     freeze_in(5)
+    mocker.patch.object(roster_months, "uk_today", return_value=TODAY + timedelta(1))
 
     assert _run(client)["reminders"] == []
     batch.assert_not_called()
@@ -132,7 +131,7 @@ def test_freeze_day_emails_the_admins_and_nobody_else(client, freeze_in, batch):
     body = _run(client)
 
     assert body["reminders"] == []
-    assert body["adminSummaries"] == [{"month": MONTH, "personIds": [MEMBER_ID]}]
+    assert body["adminSummaries"] == [{"title": "March", "personIds": [MEMBER_ID]}]
     emails, _ = batch.call_args.args
     assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
     assert MEMBER_NAME in emails[0]["text"]
@@ -147,6 +146,56 @@ def test_a_month_already_frozen_is_left_alone(client, freeze_in, batch):
     assert body["reminders"] == []
     assert body["adminSummaries"] == []
     batch.assert_not_called()
+
+
+def test_two_open_months_send_one_email_each(client, seed, freeze_in, batch):
+    """Several open months must never multiply the emails a person gets."""
+    freeze_in(6)
+    seed.collection(ROSTER_MONTHS_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:2027-04"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "month": "2027-04",
+            "dates": ["2027-04-03"],
+            "freezeAt": (TODAY + timedelta(days=30)).isoformat(),
+        }
+    )
+
+    body = _run(client)
+
+    assert sorted(body["reminders"]) == sorted([ADMIN_ID, MEMBER_ID])
+    emails, _ = batch.call_args.args
+    assert sorted(email["to"][0] for email in emails) == sorted(
+        [ADMIN_EMAIL, "arae@example.com"]
+    )
+    member = next(e for e in emails if e["to"] == ["arae@example.com"])
+    assert "March: 2 dates" in member["text"] and "April: 1 date," in member["text"]
+
+
+def test_a_course_freeze_day_emails_the_admins(client, seed, freeze_in, batch):
+    """A course gets the same freeze-day summary as a month."""
+    freeze_in(-3)
+    seed.collection(ROSTER_COURSES_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:spring"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "courseId": "spring",
+            "title": "Spring course",
+            "dates": ["2027-03-20"],
+            "freezeAt": TODAY.isoformat(),
+        }
+    )
+
+    body = _run(client)
+
+    summary = body["adminSummaries"][0]
+    assert summary["title"] == "Spring course"
+    assert sorted(summary["personIds"]) == sorted([ADMIN_ID, MEMBER_ID])
+    emails, _ = batch.call_args.args
+    assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
+    assert "Spring course" in emails[0]["text"]
 
 
 @pytest.mark.usefixtures("seed")
