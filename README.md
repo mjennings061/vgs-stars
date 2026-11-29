@@ -197,6 +197,15 @@ notificationChannels:
 '
 ```
 
+## History retention
+
+Roster edit and change logs are deleted 24 months after they are written. Set up once:
+
+```bash
+gcloud firestore fields ttls update expireAt --collection-group=roster_changes --enable-ttl --project=vgs-stars-dev
+gcloud firestore fields ttls update expireAt --collection-group=roster_day_edits --enable-ttl --project=vgs-stars-dev
+```
+
 ## Backups
 
 Daily, kept 4 weeks in europe-west2. Set up once:

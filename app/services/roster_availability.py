@@ -1,6 +1,6 @@
 """Who said what about each flying date, one document per person per month."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
 from google.cloud import firestore
@@ -9,6 +9,7 @@ from google.cloud.firestore_v1 import FieldFilter
 from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
     ROSTER_CHANGES_COLLECTION,
+    ROSTER_HISTORY_DAYS,
     STARS_ORG_UNIT_ID,
 )
 from app.models.roster import (
@@ -161,13 +162,13 @@ async def save(
     )
     changes = database.get_collection(ROSTER_CHANGES_COLLECTION)
 
-    def change(state: ChangeState, current: RosterEntry | None = None) -> RosterChange:
+    def change(state: ChangeState, current: RosterEntry | None = None) -> dict:
         """Log this write in the given state, and what it replaces if pending."""
-        return RosterChange(
+        record = RosterChange(
             squadron_id=STARS_ORG_UNIT_ID,
             month=month,
             person_id=person_id,
-            date=day,
+            date=date.fromisoformat(day),
             from_status=current.status if current else None,
             from_part=current.part if current else None,
             to_status=entry.status,
@@ -178,6 +179,11 @@ async def save(
             updated_by_name=entry.updated_by_name,
             updated_at=entry.updated_at,
         )
+        # expireAt must be a timestamp, not a string, for TTL to delete it.
+        return {
+            **_dump(record),
+            "expireAt": entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS),
+        }
 
     @firestore.async_transactional
     async def write(transaction) -> str | None:
@@ -200,7 +206,7 @@ async def save(
                 if not entry.comment:
                     raise ReasonRequired
                 change_ref = changes.document()
-                transaction.set(change_ref, _dump(change(ChangeState.PENDING, current)))
+                transaction.set(change_ref, change(ChangeState.PENDING, current))
                 transaction.set(
                     ref,
                     {
@@ -231,7 +237,7 @@ async def save(
             )
         _write_entry(transaction, month, person_id, day, entry)
         # Appended, never updated, so an overwritten answer stays on the record.
-        transaction.set(changes.document(), _dump(change(ChangeState.APPROVED)))
+        transaction.set(changes.document(), change(ChangeState.APPROVED))
         return None
 
     return await write(client.transaction())

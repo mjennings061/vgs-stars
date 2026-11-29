@@ -3,7 +3,7 @@
 # pylint: disable=redefined-outer-name
 
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -87,6 +87,9 @@ def test_a_note_is_set_then_cleared_and_both_edits_are_kept(
     assert sorted(edits, key=str) == sorted(
         [{"event": "QVS"}, {"gs": "MW LJ"}, {"event": ""}], key=str
     )
+    # TTL only reads native timestamps, so a string here would never expire.
+    for doc in open_month.collection(ROSTER_DAY_EDITS_COLLECTION).stream():
+        assert isinstance(doc.get("expireAt"), datetime)
 
 
 @pytest.mark.usefixtures("open_month")

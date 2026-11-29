@@ -5,7 +5,7 @@
 
 import asyncio
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -352,6 +352,8 @@ def test_an_overwritten_answer_stays_on_the_record(client, open_month, member_au
     )
     assert [row["toStatus"] for row in rows] == ["Y", "N"]
     assert [row["updatedBy"] for row in rows] == [MEMBER_ID, MEMBER_ID]
+    # TTL only reads native timestamps, so a string here would never expire.
+    assert all(isinstance(row["expireAt"], datetime) for row in rows)
     assert _row(client, MEMBER_ID)["entries"][SATURDAY]["status"] == "N"
 
 
