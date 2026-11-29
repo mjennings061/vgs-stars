@@ -1,4 +1,4 @@
-"""Cloud Tasks service for queuing notification and sign-in code sends."""
+"""Cloud Tasks service for queuing notification, sign-in code and change sends."""
 
 import datetime
 import json
@@ -15,6 +15,7 @@ from app.config import (
     CLOUD_TASKS_QUEUE_PATH,
     CLOUD_TASKS_SIGNIN_QUEUE_PATH,
     CLOUD_TASKS_TARGET_URL,
+    ROSTER_CHANGES_QUIET_MINUTES,
     ROSTER_JOBS_API_KEY,
 )
 
@@ -102,3 +103,22 @@ def enqueue_signin_code(code: str, key: str) -> str:
     task_name = _enqueue(CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, ROSTER_JOBS_API_KEY)
     logger.info("Queued sign-in code task %s", task_name)
     return task_name
+
+
+def enqueue_change_email(change_id: str) -> str:
+    """Queue the admins' change email for after the quiet period.
+
+    Args:
+        change_id: The change just made; only the newest one's task sends.
+
+    Returns:
+        Cloud Tasks task name.
+    """
+    url = urljoin(CLOUD_TASKS_TARGET_URL, "/roster/tasks/send-changes")
+    delay = ROSTER_CHANGES_QUIET_MINUTES * 60
+    body = {"change_id": change_id}
+    name = _enqueue(
+        CLOUD_TASKS_SIGNIN_QUEUE_PATH, url, body, ROSTER_JOBS_API_KEY, delay
+    )
+    logger.info("Queued change email task %s", name)
+    return name

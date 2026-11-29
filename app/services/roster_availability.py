@@ -203,7 +203,11 @@ async def save(
                 if not entry.comment:
                     raise ReasonRequired
                 change_ref = changes.document()
-                transaction.set(change_ref, _dump(change(ChangeState.PENDING, current)))
+                transaction.set(
+                    change_ref,
+                    # False until the admins' change email has covered it.
+                    {**_dump(change(ChangeState.PENDING, current)), "notified": False},
+                )
                 transaction.set(
                     ref,
                     {
@@ -317,11 +321,13 @@ async def decide(
 
 async def list_changes(
     state: ChangeState | None = None,
+    notified: bool | None = None,
 ) -> list[tuple[str, RosterChange]]:
     """List logged changes across every grid, newest first.
 
     Args:
         state: Only changes in this state, or every change.
+        notified: Only changes the admins have, or have not, been emailed about.
 
     Returns:
         Each change with its id.
@@ -331,6 +337,8 @@ async def list_changes(
     )
     if state is not None:
         query = query.where(filter=FieldFilter("state", "==", state.value))
+    if notified is not None:
+        query = query.where(filter=FieldFilter("notified", "==", notified))
 
     # ponytail: sorted here to avoid a composite index; page it if the log gets big.
     rows = [
@@ -338,3 +346,16 @@ async def list_changes(
         async for doc in query.stream()
     ]
     return sorted(rows, key=lambda row: row[1].updated_at, reverse=True)
+
+
+async def mark_notified(change_ids: list[str]) -> None:
+    """Record that the admins have been emailed about these changes.
+
+    Args:
+        change_ids: The changes the email covered.
+    """
+    col = database.get_collection(ROSTER_CHANGES_COLLECTION)
+    batch = database.get_client().batch()
+    for change_id in change_ids:
+        batch.update(col.document(change_id), {"notified": True})
+    await batch.commit()

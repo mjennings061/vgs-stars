@@ -1,4 +1,4 @@
-"""Daily roster jobs that Cloud Scheduler calls with the jobs key."""
+"""Roster jobs that Cloud Scheduler and Cloud Tasks call with the jobs key."""
 
 import asyncio
 import logging
@@ -8,8 +8,15 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from app.config import SCOPE_ROSTER_JOBS
+from app.models.roster import ChangeState, Role
 from app.security import require_scope
-from app.services import email_service, roster_auth, roster_months, roster_reminders
+from app.services import (
+    email_service,
+    roster_auth,
+    roster_availability,
+    roster_months,
+    roster_reminders,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,12 @@ class RemindersResponse(BaseModel):
 
     reminders: list[str]
     admin_summaries: list[AdminSummaryResponse]
+
+
+class SendChangesRequest(BaseModel):
+    """Body naming the change whose quiet period has ended."""
+
+    change_id: str
 
 
 @router.post("/sync-people", response_model=SyncPeopleResponse)
@@ -109,3 +122,49 @@ async def send_reminders() -> RemindersResponse:
         reminders=[r.person_id for r in reminders],
         admin_summaries=[AdminSummaryResponse.model_validate(s) for s in summaries],
     )
+
+
+@router.post("/send-changes", status_code=status.HTTP_204_NO_CONTENT)
+async def send_changes(request: SendChangesRequest) -> None:
+    """Email the admins every change awaiting approval, once changes go quiet.
+
+    Args:
+        request: The change whose quiet period has ended.
+
+    Raises:
+        HTTPException: 502 if Resend fails, so Cloud Tasks retries.
+    """
+    changes = await roster_availability.list_changes(notified=False)
+    # Newest first; a newer change has its own task coming, which sends the lot.
+    if not changes or changes[0][0] != request.change_id:
+        return
+
+    # A change decided during the quiet period is left out but still marked.
+    waiting = [change for _, change in changes if change.state == ChangeState.PENDING]
+    if waiting:
+        emails = [
+            email_service.roster_changes_email(person.email, waiting)
+            for person in await roster_auth.list_people()
+            if person.role == Role.ADMIN and person.email
+        ]
+        if not emails:
+            # Left unmarked, so the next change's email still lists them.
+            logger.error("No admin email for the roster changes email")
+            return
+        try:
+            # A thread, so a slow Resend does not stall every other request.
+            errors = await asyncio.to_thread(
+                email_service.send_batch,
+                emails,
+                f"batch-roster-changes/{request.change_id}",
+            )
+        except email_service.EmailServiceError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Change emails failed",
+            ) from e
+        for error in errors:
+            logger.error("Change email not sent to an admin: %s", error["message"])
+
+    await roster_availability.mark_notified([change_id for change_id, _ in changes])
+    logger.info("Admins emailed about %d changes", len(waiting))

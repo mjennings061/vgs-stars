@@ -8,18 +8,22 @@ import os
 from datetime import date, datetime, timedelta
 
 import pytest
+import resend
 
 from app.config import (
     ROSTER_AVAILABILITY_COLLECTION,
     ROSTER_CHANGES_COLLECTION,
     ROSTER_MONTHS_COLLECTION,
+    ROSTER_PEOPLE_COLLECTION,
     STARS_ORG_UNIT_ID,
 )
 from app.services import database, roster_availability
 from tests.conftest import (
+    ADMIN_EMAIL,
     ADMIN_ID,
     ADMIN_NAME,
     HEADERS,
+    JOBS_KEY,
     MEMBER_ID,
     MEMBER_NAME,
     deactivate,
@@ -600,3 +604,50 @@ def test_answers_saved_before_half_days_read_as_all_day(
     assert client.post(url, headers=admin_auth).status_code == 200
     entry = _row(client, MEMBER_ID)["entries"][SATURDAY]
     assert (entry["status"], entry["part"]) == ("Y", None)
+
+
+@pytest.mark.usefixtures("frozen_month")
+def test_admins_get_one_email_once_changes_go_quiet(
+    client, admin_auth, member_auth, queued, mocker
+):
+    """Only the newest change's task emails, listing every change waiting."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    _request_change(client, admin_auth, member_auth)
+    assert _set(client, admin_auth, MEMBER_ID, SUNDAY, "Y").status_code == 200
+    _set(client, member_auth, MEMBER_ID, SUNDAY, "TBC", comment="Maybe")
+
+    def replay(body: dict) -> None:
+        """Run a change email task as the queue would."""
+        response = client.post(
+            "/roster/tasks/send-changes", json=body, headers={"X-API-Key": JOBS_KEY}
+        )
+        assert response.status_code == 204, response.text
+
+    first, last = [body for _url, body in queued]
+    replay(first)
+    batch.assert_not_called()
+    replay(last)
+    # A retried task finds nothing left to send.
+    replay(last)
+    [(emails, _)] = [call.args for call in batch.call_args_list]
+    assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
+    assert "Y to N" in emails[0]["text"] and "Y to TBC" in emails[0]["text"]
+
+
+@pytest.mark.usefixtures("queued")
+def test_changes_wait_while_no_admin_has_an_email(
+    client, admin_auth, member_auth, mocker, frozen_month
+):
+    """With no admin address nothing is sent, and a later task still sends."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    body = {"change_id": _request_change(client, admin_auth, member_auth)}
+    admin = frozen_month.collection(ROSTER_PEOPLE_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:{ADMIN_ID}"
+    )
+    url, jobs = "/roster/tasks/send-changes", {"X-API-Key": JOBS_KEY}
+    admin.update({"email": None})
+    assert client.post(url, json=body, headers=jobs).status_code == 204
+    batch.assert_not_called()
+    admin.update({"email": ADMIN_EMAIL})
+    assert client.post(url, json=body, headers=jobs).status_code == 204
+    batch.assert_called_once()

@@ -4,6 +4,7 @@ A person signs in with a six-digit code emailed to them, and holds a session
 token afterwards. The spec is https://claude.ai/artifact/PxKjZRia9zLnGtDWJBoytp.
 """
 
+import asyncio
 import logging
 from datetime import UTC, date, datetime
 
@@ -27,6 +28,7 @@ from app.models.roster import (
 )
 from app.security import require_admin, require_scope, verify_session
 from app.services import (
+    cloud_tasks,
     email_service,
     roster_auth,
     roster_availability,
@@ -835,6 +837,14 @@ async def set_availability(
                 }
             ],
         ) from e
+
+    if change_id:
+        try:
+            # A thread, so a slow Cloud Tasks call does not stall other requests.
+            await asyncio.to_thread(cloud_tasks.enqueue_change_email, change_id)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Saved and on the dashboard; only the next change's email lists it.
+            logger.exception("Change email queueing failed for %s", change_id)
 
     logger.info(
         "Availability for person %s on %s %s by %s",

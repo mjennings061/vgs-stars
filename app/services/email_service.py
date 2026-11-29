@@ -20,6 +20,7 @@ from app.config import (
     ROSTER_URL,
 )
 from app.models.notifications import NotificationBatch
+from app.models.roster import Part, RosterChange, Status
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +357,47 @@ def roster_missing_email(
         [
             f"The {title} roster froze today. These people left dates blank:",
             ", ".join(names),
+        ],
+    )
+
+
+def _answer(status: Status | None, part: Part | None) -> str:
+    """Write an answer the way the grid shows it, such as "Y AM".
+
+    Args:
+        status: The answer.
+        part: Its half of the day, if any.
+
+    Returns:
+        The answer as text.
+    """
+    return " ".join(value.value for value in (status, part) if value)
+
+
+def roster_changes_email(
+    to: str, changes: list[RosterChange]
+) -> resend.Emails.SendParams:
+    """Build the email telling an admin which changes are waiting for approval.
+
+    Args:
+        to: The admin's address.
+        changes: The changes waiting, newest first.
+
+    Returns:
+        Resend send parameters.
+    """
+    # The reason is typed by a member, so it stays out of the subject.
+    return _roster_email(
+        to,
+        "VGS Roster: Changes waiting for approval",
+        [
+            "These changes after the freeze are waiting for an admin:",
+            *(
+                f"{c.updated_by_name}, {c.date:%a %d %b}: "
+                f"{_answer(c.from_status, c.from_part)} to "
+                f"{_answer(c.to_status, c.to_part)}. Reason: {c.reason}"
+                for c in changes
+            ),
         ],
     )
 
