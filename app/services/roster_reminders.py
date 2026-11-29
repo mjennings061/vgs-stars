@@ -79,20 +79,29 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
     answers = await roster_availability.read_dates(
         dates, [person.person_id for person in people]
     )
+    # Each date belongs to the grid that freezes it first, as the save route decides.
+    locks = await roster_courses.lock_dates(dates)
+    seen: set[str] = set()
     gaps: dict[str, list[Gap]] = {}
     summaries: list[AdminSummary] = []
     for title, grid in sorted(due, key=lambda item: item[1].freeze_at):
-        wanted = {day.isoformat() for day in grid.dates if day >= today}
+        wanted = {
+            day.isoformat()
+            for day in grid.dates
+            if day >= today and locks.get(day) == grid.freeze_at
+        } - seen
+        seen |= wanted
         missing = []
         for person in people:
-            # Any answer counts, TBC included; only a date with no entry is blank.
-            blanks = len(wanted - answers.get(person.person_id, ({}, {}))[0].keys())
+            # Any answer or pending change counts; only an untouched date is blank.
+            blanks = len(wanted.difference(*answers.get(person.person_id, ({}, {}))))
             if blanks:
                 missing.append(person)
                 if grid.freeze_at > today:
                     gaps.setdefault(person.person_id, []).append(
                         Gap(title, blanks, grid.freeze_at)
                     )
+        # Freeze day only: a missed run or a freeze set after the run sends no summary.
         if grid.freeze_at == today and missing:
             if not admin_emails:
                 logger.error("No admin email for the %s freeze summary", title)

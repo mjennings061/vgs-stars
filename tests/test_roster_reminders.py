@@ -198,6 +198,48 @@ def test_a_course_freeze_day_emails_the_admins(client, seed, freeze_in, batch):
     assert "Spring course" in emails[0]["text"]
 
 
+def test_a_course_skips_dates_its_month_has_frozen(client, seed, freeze_in, batch):
+    """A date the month froze needs an admin, so the course must not chase it."""
+    freeze_in(-3)
+    seed.collection(ROSTER_COURSES_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:spring"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "courseId": "spring",
+            "title": "Spring course",
+            "dates": [DATES[0], "2027-04-17"],
+            "freezeAt": (TODAY + timedelta(days=6)).isoformat(),
+        }
+    )
+
+    _run(client)
+
+    emails, _ = batch.call_args.args
+    member = next(e for e in emails if e["to"] == ["arae@example.com"])
+    assert "Spring course: 1 date," in member["text"]
+
+
+def test_a_change_awaiting_an_admin_counts_as_answered(client, seed, freeze_in, batch):
+    """Someone who answered after the freeze is waiting on an admin, not blank."""
+    freeze_in(0)
+    pending = {"changeId": "c1", "toStatus": "TBC"}
+    seed.collection(ROSTER_AVAILABILITY_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:{MONTH}:{MEMBER_ID}"
+    ).set(
+        {
+            "squadronId": STARS_ORG_UNIT_ID,
+            "month": MONTH,
+            "personId": MEMBER_ID,
+            "entries": {},
+            "pending": {day: pending for day in DATES},
+        }
+    )
+
+    assert _run(client)["adminSummaries"] == []
+    batch.assert_not_called()
+
+
 @pytest.mark.usefixtures("seed")
 def test_only_the_jobs_key_can_run_it(client):
     """The dashboard's read key must not reach a background job."""
