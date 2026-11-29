@@ -512,6 +512,18 @@ def test_an_admin_write_supersedes_a_pending_change(client, admin_auth, member_a
     )
 
 
+def test_a_pending_change_only_expires_once_decided(
+    client, frozen_month, admin_auth, member_auth
+):
+    """TTL must not delete a change the grid still points at."""
+    change_id = _request_change(client, admin_auth, member_auth)
+    ref = frozen_month.collection(ROSTER_CHANGES_COLLECTION).document(change_id)
+    assert "expireAt" not in ref.get().to_dict()
+    url = f"/roster/changes/{change_id}/approve"
+    assert client.post(url, headers=admin_auth).status_code == 200
+    assert isinstance(ref.get().get("expireAt"), datetime)
+
+
 @pytest.mark.usefixtures("frozen_month")
 def test_two_admins_deciding_at_once_only_one_wins(client, admin_auth, member_auth):
     """Approve and reject racing each other must not both land."""

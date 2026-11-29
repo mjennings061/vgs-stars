@@ -161,10 +161,12 @@ async def save(
         _key(month, person_id)
     )
     changes = database.get_collection(ROSTER_CHANGES_COLLECTION)
+    # Set only once a change closes, as a timestamp so TTL can read it.
+    expire_at = entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS)
 
-    def change(state: ChangeState, current: RosterEntry | None = None) -> dict:
+    def change(state: ChangeState, current: RosterEntry | None = None) -> RosterChange:
         """Log this write in the given state, and what it replaces if pending."""
-        record = RosterChange(
+        return RosterChange(
             squadron_id=STARS_ORG_UNIT_ID,
             month=month,
             person_id=person_id,
@@ -179,11 +181,6 @@ async def save(
             updated_by_name=entry.updated_by_name,
             updated_at=entry.updated_at,
         )
-        # expireAt must be a timestamp, not a string, for TTL to delete it.
-        return {
-            **_dump(record),
-            "expireAt": entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS),
-        }
 
     @firestore.async_transactional
     async def write(transaction) -> str | None:
@@ -206,7 +203,7 @@ async def save(
                 if not entry.comment:
                     raise ReasonRequired
                 change_ref = changes.document()
-                transaction.set(change_ref, change(ChangeState.PENDING, current))
+                transaction.set(change_ref, _dump(change(ChangeState.PENDING, current)))
                 transaction.set(
                     ref,
                     {
@@ -233,11 +230,15 @@ async def save(
                     "decidedBy": entry.updated_by,
                     "decidedByName": entry.updated_by_name,
                     "decidedAt": entry.updated_at.isoformat(),
+                    "expireAt": expire_at,
                 },
             )
         _write_entry(transaction, month, person_id, day, entry)
         # Appended, never updated, so an overwritten answer stays on the record.
-        transaction.set(changes.document(), change(ChangeState.APPROVED))
+        transaction.set(
+            changes.document(),
+            {**_dump(change(ChangeState.APPROVED)), "expireAt": expire_at},
+        )
         return None
 
     return await write(client.transaction())
@@ -307,6 +308,7 @@ async def decide(
                 "decidedByName": decided_by_name,
                 "decidedAt": now.isoformat(),
                 "decisionComment": comment,
+                "expireAt": now + timedelta(days=ROSTER_HISTORY_DAYS),
             },
         )
 
