@@ -37,7 +37,7 @@ CLOUD_TASKS_QUEUE_PATH = os.environ["CLOUD_TASKS_QUEUE_PATH"]
 # -- Cloud Tasks ---------------------------------------------------------------
 CLOUD_TASKS_TARGET_URL = os.environ["CLOUD_TASKS_TARGET_URL"]
 CLOUD_TASKS_API_KEY = os.environ["CLOUD_TASKS_API_KEY"]
-# Its own queue, so codes never wait behind expiry emails and are retried.
+# Codes and change emails, so neither waits behind expiry emails.
 CLOUD_TASKS_SIGNIN_QUEUE_PATH = os.environ["CLOUD_TASKS_SIGNIN_QUEUE_PATH"]
 # Sign-in emails get their own key, so a STARS key cannot send them.
 ROSTER_JOBS_API_KEY = os.environ["ROSTER_JOBS_API_KEY"]
@@ -63,6 +63,8 @@ ROSTER_CODE_REQUESTS_PER_HOUR = 3
 ROSTER_SESSION_HOURS = 12
 ROSTER_REMEMBER_DEVICE_DAYS = 30
 ROSTER_FREEZE_DAYS = 14
+# Admins are emailed about changes once none has come in for this long.
+ROSTER_CHANGES_QUIET_MINUTES = 15
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:

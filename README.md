@@ -170,6 +170,8 @@ done
 
 Every `ROSTER_REMINDER_EVERY_DAYS` (3) days, anyone with blank dates gets one email; on freeze day the admins get the list.
 
+When members ask to change frozen dates, the admins get one email listing them once no new request has come in for 15 minutes.
+
 ## Alerting
 
 An email is sent to the owner whenever `vgs-stars-api` logs an error or a scheduled job fails. Set up once with:
