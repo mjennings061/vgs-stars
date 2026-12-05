@@ -105,16 +105,17 @@ def enqueue_signin_code(code: str, key: str) -> str:
     return task_name
 
 
-def enqueue_change_email(change_id: str) -> str:
-    """Queue the admins' change email for after the quiet period.
+def enqueue_change_email(change_id: str, path: str) -> str:
+    """Schedule a change email to send once changes have stopped for a while.
 
     Args:
         change_id: The change just made; only the newest one's task sends.
+        path: Which roster endpoint sends the email.
 
     Returns:
         Cloud Tasks task name.
     """
-    url = urljoin(CLOUD_TASKS_TARGET_URL, "/roster/tasks/send-changes")
+    url = urljoin(CLOUD_TASKS_TARGET_URL, path)
     delay = ROSTER_CHANGES_QUIET_MINUTES * 60
     body = {"change_id": change_id}
     name = _enqueue(

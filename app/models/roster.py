@@ -186,7 +186,7 @@ class RosterChange(BaseModel):
     month: str
     person_id: str
     date: date
-    # Set on pending changes only.
+    # What the answer was before this change, if there was one.
     from_status: Status | None = None
     from_part: Part | None = None
     to_status: Status

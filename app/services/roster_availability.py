@@ -139,7 +139,7 @@ async def save(
     entry: RosterEntry,
     *,
     needs_approval: bool,
-) -> str | None:
+) -> tuple[str | None, bool]:
     """Write one person's answer, or ask an admin to approve it.
 
     A change of answer that needs approval becomes a pending change. A blank
@@ -154,7 +154,7 @@ async def save(
         needs_approval: True for a member writing a frozen date.
 
     Returns:
-        The pending change's id, or None if the answer was saved or unchanged.
+        The change to email someone about, if any, and whether the answer was saved.
 
     Raises:
         PendingExists: If approval is needed and a change is already waiting.
@@ -169,7 +169,7 @@ async def save(
     expire_at = entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS)
 
     def change(state: ChangeState, current: RosterEntry | None = None) -> RosterChange:
-        """Log this write in the given state, and what it replaces if pending."""
+        """Record this write in the change log, with the answer it replaces."""
         return RosterChange(
             squadron_id=STARS_ORG_UNIT_ID,
             month=month,
@@ -228,7 +228,7 @@ async def save(
                     },
                     merge=True,
                 )
-                return change_ref.id
+                return change_ref.id, False
 
         # Saving the same answer again changes nothing, so nothing is saved.
         if (
@@ -237,7 +237,7 @@ async def save(
             and (current.status, current.part, current.comment)
             == (entry.status, entry.part, entry.comment)
         ):
-            return None
+            return None, True
         if pending:
             transaction.update(
                 changes.document(pending.change_id),
@@ -250,12 +250,19 @@ async def save(
                 },
             )
         _write_entry(transaction, month, person_id, day, entry)
+        # Only an admin can change someone else's answer, so that user gets an email.
+        notify = entry.updated_by != person_id
+        change_ref = changes.document()
         # Appended, never updated, so an overwritten answer stays on the record.
         transaction.set(
-            changes.document(),
-            {**_dump(change(ChangeState.APPROVED)), "expireAt": expire_at},
+            change_ref,
+            {
+                **_dump(change(ChangeState.APPROVED, current)),
+                "expireAt": expire_at,
+                **({"userNotified": False} if notify else {}),
+            },
         )
-        return None
+        return (change_ref.id if notify else None), True
 
     return await write(client.transaction())
 
@@ -325,6 +332,7 @@ async def decide(
                 "decidedAt": now.isoformat(),
                 "decisionComment": comment,
                 "expireAt": now + timedelta(days=ROSTER_HISTORY_DAYS),
+                "userNotified": False,
             },
         )
 
@@ -389,12 +397,14 @@ async def acknowledge(
 async def list_changes(
     state: ChangeState | None = None,
     notified: bool | None = None,
+    user_notified: bool | None = None,
 ) -> list[tuple[str, RosterChange]]:
     """List logged changes across every grid, newest first.
 
     Args:
         state: Only changes in this state, or every change.
         notified: Only changes the admins have, or have not, been emailed about.
+        user_notified: Only changes whose user has, or has not, been emailed about them.
 
     Returns:
         Each change with its id.
@@ -406,6 +416,8 @@ async def list_changes(
         query = query.where(filter=FieldFilter("state", "==", state.value))
     if notified is not None:
         query = query.where(filter=FieldFilter("notified", "==", notified))
+    if user_notified is not None:
+        query = query.where(filter=FieldFilter("userNotified", "==", user_notified))
 
     # ponytail: sorted here to avoid a composite index; page it if the log gets big.
     rows = [
@@ -415,14 +427,15 @@ async def list_changes(
     return sorted(rows, key=lambda row: row[1].updated_at, reverse=True)
 
 
-async def mark_notified(change_ids: list[str]) -> None:
-    """Record that the admins have been emailed about these changes.
+async def mark_notified(change_ids: list[str], field: str = "notified") -> None:
+    """Record that these changes have been emailed about.
 
     Args:
         change_ids: The changes the email covered.
+        field: Who was emailed, the admins or the user.
     """
     col = database.get_collection(ROSTER_CHANGES_COLLECTION)
     batch = database.get_client().batch()
     for change_id in change_ids:
-        batch.update(col.document(change_id), {"notified": True})
+        batch.update(col.document(change_id), {field: True})
     await batch.commit()
