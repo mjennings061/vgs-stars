@@ -650,7 +650,7 @@ def test_admins_get_one_email_once_changes_go_quiet(
         )
         assert response.status_code == 204, response.text
 
-    first, last = [body for _url, body in queued]
+    first, last = [body for url, body in queued if url.endswith("/send-changes")]
     replay(first)
     batch.assert_not_called()
     replay(last)
@@ -659,6 +659,31 @@ def test_admins_get_one_email_once_changes_go_quiet(
     [(emails, _)] = [call.args for call in batch.call_args_list]
     assert [email["to"] for email in emails] == [[ADMIN_EMAIL]]
     assert "Y to N" in emails[0]["text"] and "Y to TBC" in emails[0]["text"]
+
+
+@pytest.mark.usefixtures("frozen_month")
+def test_a_user_gets_one_email_for_an_edit_and_a_rejection(
+    client, admin_auth, member_auth, queued, mocker
+):
+    """Admin edits and decisions reach the user in one email, with the reason."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    change_id = _request_change(client, admin_auth, member_auth)
+    response = client.post(
+        f"/roster/changes/{change_id}/reject",
+        json={"comment": "Short of pilots"},
+        headers=admin_auth,
+    )
+    assert response.status_code == 200, response.text
+
+    url, jobs = "/roster/tasks/send-user-changes", {"X-API-Key": JOBS_KEY}
+    tasks = [body for to, body in queued if to.endswith(url)]
+    # Only the latest change sends the email, and a repeat sends nothing.
+    for body in [*tasks, tasks[-1]]:
+        assert client.post(url, json=body, headers=jobs).status_code == 204
+    [(emails, _)] = [call.args for call in batch.call_args_list]
+    assert [email["to"] for email in emails] == [["arae@example.com"]]
+    assert "blank to Y" in emails[0]["text"]
+    assert "Reason: Short of pilots" in emails[0]["text"]
 
 
 @pytest.mark.usefixtures("queued")

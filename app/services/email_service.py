@@ -20,7 +20,7 @@ from app.config import (
     ROSTER_URL,
 )
 from app.models.notifications import NotificationBatch
-from app.models.roster import Part, RosterChange, Status
+from app.models.roster import ChangeState, Part, RosterChange, Status
 
 logger = logging.getLogger(__name__)
 
@@ -400,6 +400,39 @@ def roster_changes_email(
             ),
         ],
     )
+
+
+def roster_user_changes_email(
+    to: str, name: str, changes: list[RosterChange]
+) -> resend.Emails.SendParams:
+    """Build the email telling a user what admins changed or decided on their answers.
+
+    Args:
+        to: The user's address.
+        name: The user's name.
+        changes: Admin edits and decisions on their answers, newest first.
+
+    Returns:
+        Resend send parameters.
+    """
+    lines = [f"Hello {name},", "An admin has updated your roster answers:"]
+    for c in changes:
+        answer = (
+            f"{_answer(c.from_status, c.from_part) or 'blank'} to "
+            f"{_answer(c.to_status, c.to_part)}"
+        )
+        if c.state == ChangeState.REJECTED:
+            line = (
+                f"{c.decided_by_name} turned down your change from {answer}. "
+                f"Reason: {c.decision_comment}"
+            )
+        elif c.decided_by_name:
+            line = f"{c.decided_by_name} approved your change from {answer}."
+        else:
+            line = f"{c.updated_by_name} changed your answer from {answer}."
+        lines.append(f"{c.date:%a %d %b}: {line}")
+    # The subject is fixed so text an admin typed cannot alter the email's headers.
+    return _roster_email(to, "VGS Roster: Your answers have been updated", lines)
 
 
 def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:
