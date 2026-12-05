@@ -1,4 +1,4 @@
-"""Roster endpoints: sign-in, the squadron, months, courses and change requests.
+"""Roster endpoints: sign-in, the squadron, months and answers.
 
 A person signs in with a six-digit code emailed to them, and holds a session
 token afterwards. The spec is https://claude.ai/artifact/PxKjZRia9zLnGtDWJBoytp.
@@ -19,7 +19,6 @@ from app.config import (
     SCOPE_ROSTER_READ,
 )
 from app.models.roster import (
-    ChangeState,
     Part,
     Role,
     RosterEntry,
@@ -522,6 +521,9 @@ class EntryResponse(BaseModel):
     updated_by: str
     updated_by_name: str
     updated_at: datetime
+    after_freeze: bool = False
+    acknowledged_by_name: str | None = None
+    acknowledged_at: datetime | None = None
 
 
 class PendingResponse(BaseModel):
@@ -609,47 +611,6 @@ class SetEntryResponse(BaseModel):
 
     applied: bool
     change_id: str | None = None
-
-
-class ChangeResponse(BaseModel):
-    """One logged change, listing its fields rather than echoing storage."""
-
-    model_config = ConfigDict(
-        alias_generator=to_camel, populate_by_name=True, from_attributes=True
-    )
-
-    change_id: str
-    person_id: str
-    name: str
-    date: date
-    from_status: Status | None = None
-    from_part: Part | None = None
-    to_status: Status
-    to_part: Part | None = None
-    reason: str | None = None
-    state: ChangeState
-    updated_by: str
-    updated_by_name: str
-    updated_at: datetime
-    decided_by_name: str | None = None
-    decided_at: datetime | None = None
-    decision_comment: str | None = None
-
-
-class ChangesResponse(BaseModel):
-    """Changes across every grid, newest first."""
-
-    changes: list[ChangeResponse]
-
-
-class RejectRequest(BaseModel):
-    """Body giving the admin's reason for turning a change down."""
-
-    model_config = ConfigDict(
-        populate_by_name=True, extra="forbid", str_strip_whitespace=True
-    )
-
-    comment: str = Field(..., min_length=1, max_length=ROSTER_COMMENT_MAX_LENGTH)
 
 
 class PatchDayRequest(BaseModel):
@@ -803,6 +764,8 @@ async def set_availability(
             detail="Only an admin can set someone else's availability",
         )
 
+    # After the freeze, admins see a user's edits; a changed answer needs approval.
+    needs_approval = not is_admin and roster_months.is_frozen(lock)
     try:
         change_id = await roster_availability.save(
             # Answers live under the month that holds the date, course or not.
@@ -816,8 +779,9 @@ async def set_availability(
                 updated_by=session["personId"],
                 updated_by_name=session["name"],
                 updated_at=datetime.now(UTC),
+                after_freeze=needs_approval,
             ),
-            needs_approval=not is_admin and roster_months.is_frozen(lock),
+            needs_approval=needs_approval,
         )
     except roster_availability.PendingExists as e:
         raise HTTPException(
@@ -888,109 +852,3 @@ async def patch_day(
     # The note text stays out of the log, as it can describe cadets.
     logger.info("Notes for %s set by %s", day.isoformat(), session["personId"])
     return {}
-
-
-@router.get(
-    "/changes",
-    response_model=ChangesResponse,
-)
-async def read_changes(state: ChangeState | None = None) -> ChangesResponse:
-    """List changes across every grid, for the changes panel.
-
-    Args:
-        state: Only changes in this state, as ``?state=pending``.
-
-    Returns:
-        The changes, newest first.
-    """
-    names = {
-        person.person_id: person.name
-        for person in await roster_auth.list_people(include_inactive=True)
-    }
-    return ChangesResponse(
-        changes=[
-            ChangeResponse(
-                **change.model_dump(),
-                change_id=change_id,
-                name=names.get(change.person_id, change.person_id),
-            )
-            for change_id, change in await roster_availability.list_changes(state)
-        ]
-    )
-
-
-async def _decide(
-    change_id: str, session: dict, *, approve: bool, comment: str | None = None
-) -> dict:
-    """Approve or reject a change, turning service errors into HTTP ones.
-
-    Args:
-        change_id: The change to decide.
-        session: The admin deciding.
-        approve: True to write the new answer.
-        comment: The admin's reason for a rejection.
-
-    Returns:
-        An empty acknowledgement.
-
-    Raises:
-        HTTPException: 404 for an unknown change, 409 if it is not pending.
-    """
-    try:
-        await roster_availability.decide(
-            change_id,
-            approve=approve,
-            decided_by=session["personId"],
-            decided_by_name=session["name"],
-            comment=comment,
-        )
-    except roster_availability.UnknownChange as e:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Unknown change"
-        ) from e
-    except roster_availability.NotPending as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This change has already been decided",
-        ) from e
-
-    logger.info(
-        "Change %s %s by %s",
-        change_id,
-        "approved" if approve else "rejected",
-        session["personId"],
-    )
-    return {}
-
-
-@router.post("/changes/{change_id}/approve")
-async def approve_change(
-    change_id: str, session: dict = Depends(require_admin)
-) -> dict:
-    """Write the requested answer and close the change.
-
-    Args:
-        change_id: The change to approve.
-        session: The admin doing it.
-
-    Returns:
-        An empty acknowledgement.
-    """
-    return await _decide(change_id, session, approve=True)
-
-
-@router.post("/changes/{change_id}/reject")
-async def reject_change(
-    change_id: str, request: RejectRequest, session: dict = Depends(require_admin)
-) -> dict:
-    """Leave the answer alone and close the change with the admin's reason.
-
-    Args:
-        change_id: The change to reject.
-        request: The admin's reason.
-        session: The admin doing it.
-
-    Returns:
-        An empty acknowledgement.
-    """
-    return await _decide(change_id, session, approve=False, comment=request.comment)

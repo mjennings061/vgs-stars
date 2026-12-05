@@ -38,6 +38,10 @@ class NotPending(Exception):
     """The change has already been decided."""
 
 
+class NothingToAcknowledge(Exception):
+    """The answer has changed, needs no acknowledging, or already has been."""
+
+
 def _key(month: str, person_id: str) -> str:
     """Build the document id for one person's month.
 
@@ -150,7 +154,7 @@ async def save(
         needs_approval: True for a member writing a frozen date.
 
     Returns:
-        The pending change's id, or None if the answer was written.
+        The pending change's id, or None if the answer was saved or unchanged.
 
     Raises:
         PendingExists: If approval is needed and a change is already waiting.
@@ -226,6 +230,14 @@ async def save(
                 )
                 return change_ref.id
 
+        # Saving the same answer again changes nothing, so nothing is saved.
+        if (
+            not pending
+            and current
+            and (current.status, current.part, current.comment)
+            == (entry.status, entry.part, entry.comment)
+        ):
+            return None
         if pending:
             transaction.update(
                 changes.document(pending.change_id),
@@ -317,6 +329,61 @@ async def decide(
         )
 
     await apply(client.transaction())
+
+
+async def acknowledge(
+    month: str, person_id: str, day: str, *, seen: datetime, by: str, by_name: str
+) -> None:
+    """Record that an admin has seen an answer that landed after the freeze.
+
+    Args:
+        month: Year and month, as 2026-11.
+        person_id: Whose row it is.
+        day: The date, as 2026-11-08.
+        seen: When the answer the admin saw was set, so a newer one is refused.
+        by: The admin.
+        by_name: Their name.
+
+    Raises:
+        NothingToAcknowledge: If the answer has changed, needs no acknowledging,
+            or already has been.
+    """
+    ref = database.get_collection(ROSTER_AVAILABILITY_COLLECTION).document(
+        _key(month, person_id)
+    )
+
+    @firestore.async_transactional
+    async def apply(transaction) -> None:
+        """Check it is still the answer the admin saw, so only one admin wins."""
+        snapshot = await ref.get(transaction=transaction)
+        entry = (
+            RosterAvailability.model_validate(snapshot.to_dict()).entries.get(day)
+            if snapshot.exists
+            else None
+        )
+        if (
+            entry is None
+            or not entry.after_freeze
+            or entry.acknowledged_at is not None
+            or entry.updated_at != seen
+        ):
+            raise NothingToAcknowledge
+        # Merging touches only these fields, so the answer itself is untouched.
+        transaction.set(
+            ref,
+            {
+                "entries": {
+                    day: {
+                        "acknowledgedBy": by,
+                        "acknowledgedByName": by_name,
+                        "acknowledgedAt": datetime.now(UTC).isoformat(),
+                    }
+                }
+            },
+            merge=True,
+        )
+
+    await apply(database.get_client().transaction())
 
 
 async def list_changes(

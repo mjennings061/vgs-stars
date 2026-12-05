@@ -131,6 +131,11 @@ class RosterEntry(BaseModel):
     updated_by: str
     updated_by_name: str
     updated_at: datetime
+    # A user's save after the freeze, and which admin acknowledged it and when.
+    after_freeze: bool = False
+    acknowledged_by: str | None = None
+    acknowledged_by_name: str | None = None
+    acknowledged_at: datetime | None = None
 
 
 class RosterPending(BaseModel):
