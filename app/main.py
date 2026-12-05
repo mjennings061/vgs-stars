@@ -15,6 +15,7 @@ from app.routes import (
     auths,
     health,
     roster,
+    roster_changes,
     roster_courses,
     roster_jobs,
     unsubscribe,
@@ -122,6 +123,7 @@ app.include_router(roster.router)
 app.include_router(roster.tasks_router)
 app.include_router(roster_jobs.router)
 app.include_router(roster_courses.router)
+app.include_router(roster_changes.router)
 
 
 # Root endpoint
