@@ -159,6 +159,9 @@ async def root(_: dict = Depends(require_scope(SCOPE_STARS))):
             "roster_remove_month": "DELETE /roster/months/{month}",
             "roster_grid": "GET /roster/months/{month}/grid",
             "roster_set_entry": "PUT /roster/people/{person_id}/days/{day}",
+            "roster_acknowledge": (
+                "POST /roster/people/{person_id}/days/{day}/acknowledge"
+            ),
             "roster_day_notes": "PATCH /roster/days/{day}",
             "roster_courses": "GET /roster/courses",
             "roster_create_course": "POST /roster/courses",

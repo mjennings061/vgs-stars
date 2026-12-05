@@ -1,4 +1,4 @@
-"""Roster change endpoints: the changes panel and decisions on them."""
+"""Roster change endpoints: the changes panel, decisions and acknowledgements."""
 
 import logging
 from datetime import date, datetime
@@ -10,7 +10,7 @@ from pydantic.alias_generators import to_camel
 from app.config import ROSTER_COMMENT_MAX_LENGTH, SCOPE_ROSTER_READ
 from app.models.roster import ChangeState, Part, Status
 from app.security import require_admin, require_scope
-from app.services import roster_auth, roster_availability
+from app.services import roster_auth, roster_availability, roster_months
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +60,16 @@ class RejectRequest(BaseModel):
     )
 
     comment: str = Field(..., min_length=1, max_length=ROSTER_COMMENT_MAX_LENGTH)
+
+
+class AcknowledgeRequest(BaseModel):
+    """Body naming the answer the admin saw, by when it was set."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel, populate_by_name=True, extra="forbid"
+    )
+
+    updated_at: datetime
 
 
 @router.get(
@@ -166,3 +176,49 @@ async def reject_change(
         An empty acknowledgement.
     """
     return await _decide(change_id, session, approve=False, comment=request.comment)
+
+
+@router.post("/people/{person_id}/days/{day}/acknowledge")
+async def acknowledge_entry(
+    person_id: str,
+    day: date,
+    request: AcknowledgeRequest,
+    session: dict = Depends(require_admin),
+) -> dict:
+    """Mark an answer that landed after the freeze as seen by an admin.
+
+    Args:
+        person_id: Whose row it is.
+        day: The flying date.
+        request: When the answer the admin saw was set.
+        session: The admin doing it.
+
+    Returns:
+        An empty acknowledgement.
+
+    Raises:
+        HTTPException: 409 if the answer has changed, needs no acknowledging,
+            or already has been.
+    """
+    try:
+        await roster_availability.acknowledge(
+            roster_months.owner_month(day),
+            person_id,
+            day.isoformat(),
+            seen=request.updated_at,
+            by=session["personId"],
+            by_name=session["name"],
+        )
+    except roster_availability.NothingToAcknowledge as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This answer has changed, or needs no acknowledging",
+        ) from e
+
+    logger.info(
+        "Answer for person %s on %s acknowledged by %s",
+        person_id,
+        day.isoformat(),
+        session["personId"],
+    )
+    return {}

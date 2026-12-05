@@ -334,6 +334,27 @@ def test_an_admin_still_writes_after_the_freeze(client, admin_auth):
 
     assert _set(client, admin_auth, MEMBER_ID, SATURDAY, "N").status_code == 200
     assert _row(client, MEMBER_ID)["entries"][SATURDAY]["status"] == "N"
+    assert not _row(client, MEMBER_ID)["entries"][SATURDAY]["afterFreeze"]
+
+
+@pytest.mark.usefixtures("frozen_month")
+def test_a_blank_filled_after_the_freeze_waits_for_an_admin_to_see_it(
+    client, admin_auth, member_auth
+):
+    """Admins acknowledge it once; users, old answers and repeats are refused."""
+    _set(client, member_auth, MEMBER_ID, SATURDAY, "Y")
+    entry = _row(client, MEMBER_ID)["entries"][SATURDAY]
+    assert entry["afterFreeze"] and entry["acknowledgedAt"] is None
+
+    url = f"/roster/people/{MEMBER_ID}/days/{SATURDAY}/acknowledge"
+    seen = {"updatedAt": entry["updatedAt"]}
+    stale = {"updatedAt": "2026-01-01T00:00:00Z"}
+    assert client.post(url, json=seen, headers=member_auth).status_code == 403
+    assert client.post(url, json=stale, headers=admin_auth).status_code == 409
+    assert client.post(url, json=seen, headers=admin_auth).status_code == 200
+    # A second admin clicking the same answer is told it is done.
+    assert client.post(url, json=seen, headers=admin_auth).status_code == 409
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["acknowledgedByName"]
 
 
 @pytest.mark.usefixtures("open_month")

@@ -521,6 +521,9 @@ class EntryResponse(BaseModel):
     updated_by: str
     updated_by_name: str
     updated_at: datetime
+    after_freeze: bool = False
+    acknowledged_by_name: str | None = None
+    acknowledged_at: datetime | None = None
 
 
 class PendingResponse(BaseModel):
@@ -761,6 +764,8 @@ async def set_availability(
             detail="Only an admin can set someone else's availability",
         )
 
+    # After the freeze a user's new answer needs approval; anything else is flagged.
+    needs_approval = not is_admin and roster_months.is_frozen(lock)
     try:
         change_id = await roster_availability.save(
             # Answers live under the month that holds the date, course or not.
@@ -774,8 +779,9 @@ async def set_availability(
                 updated_by=session["personId"],
                 updated_by_name=session["name"],
                 updated_at=datetime.now(UTC),
+                after_freeze=needs_approval,
             ),
-            needs_approval=not is_admin and roster_months.is_frozen(lock),
+            needs_approval=needs_approval,
         )
     except roster_availability.PendingExists as e:
         raise HTTPException(
