@@ -154,7 +154,7 @@ async def save(
         needs_approval: True for a member writing a frozen date.
 
     Returns:
-        The pending change's id, or None if the answer was written.
+        The pending change's id, or None if the answer was saved or unchanged.
 
     Raises:
         PendingExists: If approval is needed and a change is already waiting.
@@ -230,6 +230,14 @@ async def save(
                 )
                 return change_ref.id
 
+        # Saving the same answer again changes nothing, so nothing is saved.
+        if (
+            not pending
+            and current
+            and (current.status, current.part, current.comment)
+            == (entry.status, entry.part, entry.comment)
+        ):
+            return None
         if pending:
             transaction.update(
                 changes.document(pending.change_id),

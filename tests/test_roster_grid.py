@@ -352,9 +352,15 @@ def test_a_blank_filled_after_the_freeze_waits_for_an_admin_to_see_it(
     assert client.post(url, json=seen, headers=member_auth).status_code == 403
     assert client.post(url, json=stale, headers=admin_auth).status_code == 409
     assert client.post(url, json=seen, headers=admin_auth).status_code == 200
-    # A second admin clicking the same answer is told it is done.
+    # Acknowledging the same answer twice is refused.
     assert client.post(url, json=seen, headers=admin_auth).status_code == 409
     assert _row(client, MEMBER_ID)["entries"][SATURDAY]["acknowledgedByName"]
+    # An unchanged save keeps the acknowledgement; a new comment needs one again.
+    _set(client, member_auth, MEMBER_ID, SATURDAY, "Y")
+    assert _row(client, MEMBER_ID)["entries"][SATURDAY]["acknowledgedAt"]
+    _set(client, member_auth, MEMBER_ID, SATURDAY, "Y", comment="Late")
+    entry = _row(client, MEMBER_ID)["entries"][SATURDAY]
+    assert entry["afterFreeze"] and entry["acknowledgedAt"] is None
 
 
 @pytest.mark.usefixtures("open_month")

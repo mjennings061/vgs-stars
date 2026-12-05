@@ -764,7 +764,7 @@ async def set_availability(
             detail="Only an admin can set someone else's availability",
         )
 
-    # After the freeze a user's new answer needs approval; anything else is flagged.
+    # After the freeze, admins see a user's edits; a changed answer needs approval.
     needs_approval = not is_admin and roster_months.is_frozen(lock)
     try:
         change_id = await roster_availability.save(
