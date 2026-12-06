@@ -1,5 +1,6 @@
 """Roster change endpoints: the changes panel, decisions and acknowledgements."""
 
+import asyncio
 import logging
 from datetime import date, datetime
 
@@ -10,7 +11,7 @@ from pydantic.alias_generators import to_camel
 from app.config import ROSTER_COMMENT_MAX_LENGTH, SCOPE_ROSTER_READ
 from app.models.roster import ChangeState, Part, Status
 from app.security import require_admin, require_scope
-from app.services import roster_auth, roster_availability, roster_months
+from app.services import cloud_tasks, roster_auth, roster_availability, roster_months
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +136,17 @@ async def _decide(
             status_code=status.HTTP_409_CONFLICT,
             detail="This change has already been decided",
         ) from e
+
+    try:
+        # A thread, so a slow Cloud Tasks call does not stall other requests.
+        await asyncio.to_thread(
+            cloud_tasks.enqueue_change_email,
+            change_id,
+            "/roster/tasks/send-user-changes",
+        )
+    except Exception:  # pylint: disable=broad-exception-caught
+        # The decision still stands; the next admin answer change or decision emails it.
+        logger.exception("User email queueing failed for %s", change_id)
 
     logger.info(
         "Change %s %s by %s",

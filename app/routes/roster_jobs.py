@@ -168,3 +168,51 @@ async def send_changes(request: SendChangesRequest) -> None:
 
     await roster_availability.mark_notified([change_id for change_id, _ in changes])
     logger.info("Admins emailed about %d changes", len(waiting))
+
+
+@router.post("/send-user-changes", status_code=status.HTTP_204_NO_CONTENT)
+async def send_user_changes(request: SendChangesRequest) -> None:
+    """Email a user once about recent admin edits and decisions on their answers.
+
+    Args:
+        request: The change that started this email.
+
+    Raises:
+        HTTPException: 502 if Resend fails, so Cloud Tasks retries.
+    """
+    changes = await roster_availability.list_changes(user_notified=False)
+    person_id = next((c.person_id for i, c in changes if i == request.change_id), None)
+    theirs = [(i, c) for i, c in changes if c.person_id == person_id]
+    # Only the user's latest change sends, so several changes arrive as one email.
+    if not theirs or theirs[0][0] != request.change_id:
+        return
+
+    person = await roster_auth.get_person(person_id)
+    if person is None or not person.email:
+        # No address to send to, so mark them done rather than keep trying.
+        logger.info("Change email due but no email: person %s", person_id)
+    else:
+        email = email_service.roster_user_changes_email(
+            person.email, person.name, [c for _, c in theirs]
+        )
+        try:
+            # Run in the background so slow email does not hold up other requests.
+            errors = await asyncio.to_thread(
+                email_service.send_batch,
+                [email],
+                # Including the count means a retry with a new change still sends.
+                f"batch-roster-user-changes/{request.change_id}/{len(theirs)}",
+            )
+        except email_service.EmailServiceError as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="User change email failed",
+            ) from e
+        for error in errors:
+            logger.error(
+                "Change email not sent to person %s: %s", person_id, error["message"]
+            )
+        if not errors:
+            logger.info("Person %s emailed about %d changes", person_id, len(theirs))
+
+    await roster_availability.mark_notified([i for i, _ in theirs], "userNotified")

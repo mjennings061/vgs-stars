@@ -767,7 +767,7 @@ async def set_availability(
     # After the freeze, admins see a user's edits; a changed answer needs approval.
     needs_approval = not is_admin and roster_months.is_frozen(lock)
     try:
-        change_id = await roster_availability.save(
+        change_id, applied = await roster_availability.save(
             # Answers live under the month that holds the date, course or not.
             roster_months.owner_month(day),
             person_id,
@@ -803,9 +803,13 @@ async def set_availability(
         ) from e
 
     if change_id:
+        # Tell admins about a request, or tell the user an admin changed their answer.
+        path = "send-user-changes" if applied else "send-changes"
         try:
             # A thread, so a slow Cloud Tasks call does not stall other requests.
-            await asyncio.to_thread(cloud_tasks.enqueue_change_email, change_id)
+            await asyncio.to_thread(
+                cloud_tasks.enqueue_change_email, change_id, f"/roster/tasks/{path}"
+            )
         except Exception:  # pylint: disable=broad-exception-caught
             # Saved and on the dashboard; only the next change's email lists it.
             logger.exception("Change email queueing failed for %s", change_id)
@@ -814,10 +818,10 @@ async def set_availability(
         "Availability for person %s on %s %s by %s",
         person_id,
         day.isoformat(),
-        "requested" if change_id else "set",
+        "set" if applied else "requested",
         session["personId"],
     )
-    return SetEntryResponse(applied=change_id is None, change_id=change_id)
+    return SetEntryResponse(applied=applied, change_id=None if applied else change_id)
 
 
 @router.patch("/days/{day}")
