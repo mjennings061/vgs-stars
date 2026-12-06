@@ -58,6 +58,19 @@ def is_frozen(freeze_at: date) -> bool:
     return uk_today() >= freeze_at
 
 
+def in_week(day: date) -> bool:
+    """Say whether a date falls between today and this Sunday, UK time.
+
+    Args:
+        day: The flying date.
+
+    Returns:
+        True for today or a later day this week.
+    """
+    today = uk_today()
+    return today <= day <= today + timedelta(days=6 - today.weekday())
+
+
 def owner_month(day: date) -> str:
     """Name the month whose grid a date sits on.
 

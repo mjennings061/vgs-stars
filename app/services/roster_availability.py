@@ -139,6 +139,7 @@ async def save(
     entry: RosterEntry,
     *,
     needs_approval: bool,
+    week: bool,
 ) -> tuple[str | None, bool]:
     """Write one person's answer, or ask an admin to approve it.
 
@@ -152,6 +153,7 @@ async def save(
         day: The date, as 2026-11-08.
         entry: The answer and who set it.
         needs_approval: True for a member writing a frozen date.
+        week: True for a date between today and this Sunday.
 
     Returns:
         The change to email someone about, if any, and whether the answer was saved.
@@ -209,8 +211,12 @@ async def save(
                 change_ref = changes.document()
                 transaction.set(
                     change_ref,
-                    # False until the admins' change email has covered it.
-                    {**_dump(change(ChangeState.PENDING, current)), "notified": False},
+                    # Stays false until every email this change needs has gone out.
+                    {
+                        **_dump(change(ChangeState.PENDING, current)),
+                        "notified": False,
+                        **({"weekNotified": False} if week else {}),
+                    },
                 )
                 transaction.set(
                     ref,
@@ -251,8 +257,11 @@ async def save(
             )
         _write_entry(transaction, month, person_id, day, entry)
         before = (current.status, current.part) if current else None
+        changed = before != (entry.status, entry.part)
         # Emails the user when an admin changes their answer, not just its comment.
-        notify = entry.updated_by != person_id and before != (entry.status, entry.part)
+        notify = entry.updated_by != person_id and changed
+        # Emails DS/DE when an answer for this week changes.
+        alert = week and changed
         change_ref = changes.document()
         # Appended, never updated, so an overwritten answer stays on the record.
         transaction.set(
@@ -261,9 +270,10 @@ async def save(
                 **_dump(change(ChangeState.APPROVED, current)),
                 "expireAt": expire_at,
                 **({"userNotified": False} if notify else {}),
+                **({"weekNotified": False} if alert else {}),
             },
         )
-        return (change_ref.id if notify else None), True
+        return (change_ref.id if notify or alert else None), True
 
     return await write(client.transaction())
 
@@ -399,6 +409,7 @@ async def list_changes(
     state: ChangeState | None = None,
     notified: bool | None = None,
     user_notified: bool | None = None,
+    week_notified: bool | None = None,
 ) -> list[tuple[str, RosterChange]]:
     """List logged changes across every grid, newest first.
 
@@ -406,6 +417,7 @@ async def list_changes(
         state: Only changes in this state, or every change.
         notified: Only changes the admins have, or have not, been emailed about.
         user_notified: Only changes whose user has, or has not, been emailed about them.
+        week_notified: Only changes DS/DE have, or have not, been emailed about.
 
     Returns:
         Each change with its id.
@@ -419,6 +431,8 @@ async def list_changes(
         query = query.where(filter=FieldFilter("notified", "==", notified))
     if user_notified is not None:
         query = query.where(filter=FieldFilter("userNotified", "==", user_notified))
+    if week_notified is not None:
+        query = query.where(filter=FieldFilter("weekNotified", "==", week_notified))
 
     # ponytail: sorted here to avoid a composite index; page it if the log gets big.
     rows = [

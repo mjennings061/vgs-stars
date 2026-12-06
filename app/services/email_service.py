@@ -435,6 +435,32 @@ def roster_user_changes_email(
     return _roster_email(to, "VGS Roster: Your answers have been updated", lines)
 
 
+def roster_week_changes_email(
+    to: str, changes: list[RosterChange], names: dict[str, str]
+) -> resend.Emails.SendParams:
+    """Build the email telling DS/DE which answers for this week have changed.
+
+    Args:
+        to: Their address.
+        changes: Requests and changes to dates between today and Sunday, newest first.
+        names: Each person's name by person id.
+
+    Returns:
+        Resend send parameters.
+    """
+    lines = ["These roster answers for this week have changed:"]
+    for c in changes:
+        # A request approved before this email went out still shows as a request.
+        direct = c.state == ChangeState.APPROVED and not c.decided_by_name
+        lines.append(
+            f"{names.get(c.person_id, c.person_id)}, {c.date:%a %d %b}: "
+            f"{_answer(c.from_status, c.from_part) or 'blank'} to "
+            f"{_answer(c.to_status, c.to_part)}, "
+            f"{'changed' if direct else 'requested'} by {c.updated_by_name}."
+        )
+    return _roster_email(to, "VGS Roster: This week's answers have changed", lines)
+
+
 def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:
     """Send emails in Resend batches of 100, its limit per call.
 
