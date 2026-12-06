@@ -203,3 +203,24 @@ def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
     assert admin["email"] == ADMIN_EMAIL
     member = people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().to_dict()
     assert member.get("isActive", True) is True
+
+
+@needs_emulator
+def test_sync_takes_a_graded_pilot_category_from_their_post(client, seed, mocker):
+    """A G1 with no instructor category shows as G1; a job title never shows."""
+    pilot = _record("p-2210", "p-2210", post="G1")
+    instructor = _record("p-1043", "p-1043", post="OC", instructCat="A2")
+    mocker.patch.object(
+        stars_client,
+        "get_people_for_unit",
+        return_value=([Person(**pilot), Person(**instructor)], set()),
+    )
+    mocker.patch.object(stars_client, "get_users", return_value=[])
+
+    client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    people = seed.collection(ROSTER_PEOPLE_COLLECTION)
+    graded = people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().to_dict()
+    assert graded["instructCat"] == "G1"
+    admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
+    assert admin["instructCat"] == "A2"
