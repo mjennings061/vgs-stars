@@ -7,6 +7,7 @@ with HTML and plain text templates.
 import html
 import itertools
 import logging
+from collections.abc import Sequence
 from datetime import date
 from urllib.parse import urljoin
 
@@ -309,7 +310,7 @@ def _roster_email(
 
 
 def roster_reminder_email(
-    to: str, name: str, gaps: list[tuple[str, int, date]]
+    to: str, name: str, gaps: Sequence[tuple[str, int, date]]
 ) -> resend.Emails.SendParams:
     """Build the reminder for someone with dates still blank.
 

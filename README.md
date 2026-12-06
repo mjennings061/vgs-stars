@@ -170,7 +170,9 @@ done
 
 Every `ROSTER_REMINDER_EVERY_DAYS` (3) days, anyone with blank dates gets one email; on freeze day the admins get the list.
 
-When members ask to change frozen dates, the admins get one email listing them once no new request has come in for 15 minutes.
+When users ask to change frozen dates, the admins get one email listing them once no new request has come in for 15 minutes.
+
+When an admin changes a user's answer, or approves or rejects their request, that user gets one email listing them once no admin has changed or decided anything of theirs for 15 minutes. A rejection includes the admin's reason.
 
 ## Alerting
 

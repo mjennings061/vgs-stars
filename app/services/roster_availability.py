@@ -170,7 +170,7 @@ async def save(
     # Set only once a change closes, as a timestamp so TTL can read it.
     expire_at = entry.updated_at + timedelta(days=ROSTER_HISTORY_DAYS)
 
-    def change(state: ChangeState, current: RosterEntry | None = None) -> RosterChange:
+    def change(state: ChangeState, current: RosterEntry | None) -> RosterChange:
         """Record this write in the change log, with the answer it replaces."""
         return RosterChange(
             squadron_id=STARS_ORG_UNIT_ID,

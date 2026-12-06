@@ -183,9 +183,14 @@ async def send_user_changes(request: SendChangesRequest) -> None:
     """
     changes = await roster_availability.list_changes(user_notified=False)
     person_id = next((c.person_id for i, c in changes if i == request.change_id), None)
-    theirs = [(i, c) for i, c in changes if c.person_id == person_id]
+    # Sort by when the admin acted, so a decision on an older request still emails.
+    theirs = sorted(
+        [(i, c) for i, c in changes if c.person_id == person_id],
+        key=lambda row: row[1].decided_at or row[1].updated_at,
+        reverse=True,
+    )
     # Only the user's latest change sends, so several changes arrive as one email.
-    if not theirs or theirs[0][0] != request.change_id:
+    if person_id is None or theirs[0][0] != request.change_id:
         return
 
     person = await roster_auth.get_person(person_id)
