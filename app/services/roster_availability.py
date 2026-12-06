@@ -187,7 +187,7 @@ async def save(
         )
 
     @firestore.async_transactional
-    async def write(transaction) -> str | None:
+    async def write(transaction) -> tuple[str | None, bool]:
         """Decide, inside one transaction, whether the answer lands."""
         snapshot = await ref.get(transaction=transaction)
         record = (
@@ -250,8 +250,9 @@ async def save(
                 },
             )
         _write_entry(transaction, month, person_id, day, entry)
-        # Only an admin can change someone else's answer, so that user gets an email.
-        notify = entry.updated_by != person_id
+        before = (current.status, current.part) if current else None
+        # Emails the user when an admin changes their answer, not just its comment.
+        notify = entry.updated_by != person_id and before != (entry.status, entry.part)
         change_ref = changes.document()
         # Appended, never updated, so an overwritten answer stays on the record.
         transaction.set(

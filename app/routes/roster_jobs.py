@@ -212,6 +212,7 @@ async def send_user_changes(request: SendChangesRequest) -> None:
             logger.error(
                 "Change email not sent to person %s: %s", person_id, error["message"]
             )
+        if not errors:
+            logger.info("Person %s emailed about %d changes", person_id, len(theirs))
 
     await roster_availability.mark_notified([i for i, _ in theirs], "userNotified")
-    logger.info("Person %s emailed about %d changes", person_id, len(theirs))

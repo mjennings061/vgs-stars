@@ -138,14 +138,14 @@ async def _decide(
         ) from e
 
     try:
-        # Run in the background so a slow queue does not hold up the admin.
+        # A thread, so a slow Cloud Tasks call does not stall other requests.
         await asyncio.to_thread(
             cloud_tasks.enqueue_change_email,
             change_id,
             "/roster/tasks/send-user-changes",
         )
     except Exception:  # pylint: disable=broad-exception-caught
-        # The decision still stands; the user hears about it with their next change.
+        # The decision still stands; the next admin answer change or decision emails it.
         logger.exception("User email queueing failed for %s", change_id)
 
     logger.info(
