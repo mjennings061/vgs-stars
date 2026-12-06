@@ -22,8 +22,8 @@ class StarsAPIError(Exception):
     """Exception raised for STARS API errors."""
 
 
-# Green, amber and authorised mean it is still in date; red means it has run out.
-CURRENT_STATES = frozenset({"green", "amber", "authorised"})
+# Green and amber mean a currency is still in date; red means it has run out.
+CURRENT_STATES = frozenset({"green", "amber"})
 
 
 def auth_header() -> dict:
@@ -309,50 +309,6 @@ def get_users(user_ids: list[str]) -> list[User]:
     return users
 
 
-def _states(
-    path: str, key: str, item_param: str, item_ids: list[int], person_ids: list[str]
-) -> dict[str, dict[int, str]]:
-    """Look up where each person stands on some currencies or authorisations.
-
-    Args:
-        path: The STARS page to read.
-        key: Where each person's results sit in the reply.
-        item_param: The name STARS gives the list of ids.
-        item_ids: The currency or auth ids to check.
-        person_ids: STARS resource IDs to check them for.
-
-    Returns:
-        Each person's status for each id, such as "green".
-
-    Raises:
-        StarsAPIError: If a request fails.
-    """
-    items = ",".join(str(item_id) for item_id in item_ids)
-    states: dict[str, dict[int, str]] = {}
-    # Ask for 100 people at a time so the web address never gets too long.
-    for batch in itertools.batched(person_ids, 100):
-        params = {
-            "resourceIDs": ",".join(batch),
-            item_param: items,
-            "baseDate": date.today().isoformat(),
-            "includeDetails": "false",
-        }
-        try:
-            response = requests.get(
-                f"{STARS_URI}{path}", params=params, headers=auth_header(), timeout=60
-            )
-            response.raise_for_status()
-            records = response.json().get("data") or []
-        except (requests.RequestException, ValueError) as e:
-            logger.error("Failed to read %s from STARS: %s", item_param, e)
-            raise StarsAPIError(f"Failed to read {item_param}: {e}") from e
-        for record in records:
-            states[record.get("id")] = {
-                item.get("id"): item.get("state") for item in record.get(key) or []
-            }
-    return states
-
-
 def get_currency_states(
     currency_ids: list[int], person_ids: list[str]
 ) -> dict[str, dict[int, str]]:
@@ -363,35 +319,36 @@ def get_currency_states(
         person_ids: STARS resource IDs.
 
     Returns:
-        Each person's status for each currency.
+        Each person's status for each currency, such as "green".
 
     Raises:
         StarsAPIError: If a request fails.
     """
-    return _states(
-        "/qcc/personnel/currencies",
-        "currencies",
-        "currencyIDs",
-        currency_ids,
-        person_ids,
-    )
-
-
-def get_auth_states(
-    map_ids: list[int], person_ids: list[str]
-) -> dict[str, dict[int, str]]:
-    """Look up where each person stands on some engineering authorisations.
-
-    Args:
-        map_ids: STARS authorisation map ids.
-        person_ids: STARS resource IDs.
-
-    Returns:
-        Each person's status for each authorisation.
-
-    Raises:
-        StarsAPIError: If a request fails.
-    """
-    return _states(
-        "/eng/personnel/auths/summary", "auths", "mapIDs", map_ids, person_ids
-    )
+    currencies = ",".join(str(currency_id) for currency_id in currency_ids)
+    states: dict[str, dict[int, str]] = {}
+    # Ask for 100 people at a time so the web address never gets too long.
+    for batch in itertools.batched(person_ids, 100):
+        params = {
+            "resourceIDs": ",".join(batch),
+            "currencyIDs": currencies,
+            "baseDate": date.today().isoformat(),
+            "includeDetails": "false",
+        }
+        try:
+            response = requests.get(
+                f"{STARS_URI}/qcc/personnel/currencies",
+                params=params,
+                headers=auth_header(),
+                timeout=60,
+            )
+            response.raise_for_status()
+            records = response.json().get("data") or []
+        except (requests.RequestException, ValueError) as e:
+            logger.error("Failed to read currencies from STARS: %s", e)
+            raise StarsAPIError(f"Failed to read currencies: {e}") from e
+        for record in records:
+            states[record.get("id")] = {
+                item.get("id"): item.get("state")
+                for item in record.get("currencies") or []
+            }
+    return states

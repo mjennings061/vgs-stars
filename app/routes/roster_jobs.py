@@ -239,8 +239,13 @@ async def send_week_changes(request: SendChangesRequest) -> None:
     if not changes or changes[0][0] != request.change_id:
         return
 
-    # Leave out requests an admin has since replaced, but still mark them as sent.
-    shown = [change for _, change in changes if change.state != ChangeState.SUPERSEDED]
+    # Past dates and replaced or turned-down requests are left out but count as sent.
+    shown = [
+        change
+        for _, change in changes
+        if change.state not in (ChangeState.SUPERSEDED, ChangeState.REJECTED)
+        and change.date >= roster_months.uk_today()
+    ]
     if shown:
         people = await roster_auth.list_people()
         try:
@@ -275,7 +280,7 @@ async def send_week_changes(request: SendChangesRequest) -> None:
             errors = await asyncio.to_thread(
                 email_service.send_batch,
                 emails,
-                # The count lets a retry that includes a newer change still send.
+                # If this runs again with an extra change, the count lets it still send.
                 f"batch-roster-week-changes/{request.change_id}/{len(changes)}",
             )
         except email_service.EmailServiceError as e:

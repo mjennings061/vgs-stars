@@ -211,7 +211,7 @@ async def save(
                 change_ref = changes.document()
                 transaction.set(
                     change_ref,
-                    # Stays false until every email this change needs has gone out.
+                    # Each stays false until its own email has gone out.
                     {
                         **_dump(change(ChangeState.PENDING, current)),
                         "notified": False,
@@ -447,7 +447,7 @@ async def mark_notified(change_ids: list[str], field: str = "notified") -> None:
 
     Args:
         change_ids: The changes the email covered.
-        field: Who was emailed, the admins or the user.
+        field: Who was emailed: the admins, the user or DS/DE.
     """
     col = database.get_collection(ROSTER_CHANGES_COLLECTION)
     batch = database.get_client().batch()
