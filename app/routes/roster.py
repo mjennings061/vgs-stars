@@ -766,6 +766,7 @@ async def set_availability(
 
     # After the freeze, admins see a user's edits; a changed answer needs approval.
     needs_approval = not is_admin and roster_months.is_frozen(lock)
+    week = roster_months.in_week(day)
     try:
         change_id, applied = await roster_availability.save(
             # Answers live under the month that holds the date, course or not.
@@ -782,6 +783,7 @@ async def set_availability(
                 after_freeze=needs_approval,
             ),
             needs_approval=needs_approval,
+            week=week,
         )
     except roster_availability.PendingExists as e:
         raise HTTPException(
@@ -803,16 +805,21 @@ async def set_availability(
         ) from e
 
     if change_id:
-        # Tell admins about a request, or tell the user an admin changed their answer.
-        path = "send-user-changes" if applied else "send-changes"
-        try:
-            # A thread, so a slow Cloud Tasks call does not stall other requests.
-            await asyncio.to_thread(
-                cloud_tasks.enqueue_change_email, change_id, f"/roster/tasks/{path}"
-            )
-        except Exception:  # pylint: disable=broad-exception-caught
-            # Saved and on the dashboard; only the next change's email lists it.
-            logger.exception("Change email queueing failed for %s", change_id)
+        # Send each email this change needs.
+        due = {
+            "send-changes": not applied,
+            "send-user-changes": applied and person_id != session["personId"],
+            "send-week-changes": week,
+        }
+        for path in [path for path, send in due.items() if send]:
+            try:
+                # A thread, so a slow Cloud Tasks call does not stall other requests.
+                await asyncio.to_thread(
+                    cloud_tasks.enqueue_change_email, change_id, f"/roster/tasks/{path}"
+                )
+            except Exception:  # pylint: disable=broad-exception-caught
+                # Saved and on the dashboard; only the next change's email lists it.
+                logger.exception("Change email queueing failed for %s", change_id)
 
     logger.info(
         "Availability for person %s on %s %s by %s",

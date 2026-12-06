@@ -7,6 +7,7 @@ with HTML and plain text templates.
 import html
 import itertools
 import logging
+from collections.abc import Sequence
 from datetime import date
 from urllib.parse import urljoin
 
@@ -309,7 +310,7 @@ def _roster_email(
 
 
 def roster_reminder_email(
-    to: str, name: str, gaps: list[tuple[str, int, date]]
+    to: str, name: str, gaps: Sequence[tuple[str, int, date]]
 ) -> resend.Emails.SendParams:
     """Build the reminder for someone with dates still blank.
 
@@ -433,6 +434,32 @@ def roster_user_changes_email(
         lines.append(f"{c.date:%a %d %b}: {line}")
     # The subject is fixed so text an admin typed cannot alter the email's headers.
     return _roster_email(to, "VGS Roster: Your answers have been updated", lines)
+
+
+def roster_week_changes_email(
+    to: str, changes: list[RosterChange], names: dict[str, str]
+) -> resend.Emails.SendParams:
+    """Build the email telling DS/DE which answers for this week have changed.
+
+    Args:
+        to: Their address.
+        changes: Requests and changes to dates between today and Sunday, newest first.
+        names: Each person's name by person id.
+
+    Returns:
+        Resend send parameters.
+    """
+    lines = ["These roster answers for this week have changed:"]
+    for c in changes:
+        # A request approved before this email went out still shows as a request.
+        direct = c.state == ChangeState.APPROVED and not c.decided_by_name
+        lines.append(
+            f"{names.get(c.person_id, c.person_id)}, {c.date:%a %d %b}: "
+            f"{_answer(c.from_status, c.from_part) or 'blank'} to "
+            f"{_answer(c.to_status, c.to_part)}, "
+            f"{'changed' if direct else 'requested'} by {c.updated_by_name}."
+        )
+    return _roster_email(to, "VGS Roster: This week's answers have changed", lines)
 
 
 def send_batch(emails: list[resend.Emails.SendParams], idempotency_key: str) -> list:

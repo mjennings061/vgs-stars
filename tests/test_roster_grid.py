@@ -686,6 +686,31 @@ def test_a_user_gets_one_email_for_an_edit_and_a_rejection(
     assert "Reason: Short of pilots" in emails[0]["text"]
 
 
+@pytest.mark.usefixtures("frozen_month")
+def test_a_rejection_sends_even_if_a_newer_request_lost_its_email(
+    client, admin_auth, member_auth, queued, mocker
+):
+    """Turning down an older request still emails the user if a newer email failed."""
+    batch = mocker.patch.object(resend.Batch, "send", return_value={"data": []})
+    older = _request_change(client, admin_auth, member_auth)
+    assert _set(client, admin_auth, MEMBER_ID, SUNDAY, "Y").status_code == 200
+    newer = _set(client, member_auth, MEMBER_ID, SUNDAY, "N", comment="Work")
+    jobs = {"X-API-Key": JOBS_KEY}
+    for change_id in (newer.json()["changeId"], older):
+        response = client.post(
+            f"/roster/changes/{change_id}/reject",
+            json={"comment": "Short of pilots"},
+            headers=admin_auth,
+        )
+        assert response.status_code == 200, response.text
+    url = "/roster/tasks/send-user-changes"
+    # Only the second rejection sends, as if the first one's email had failed.
+    body = [body for to, body in queued if to.endswith(url)][-1]
+    assert client.post(url, json=body, headers=jobs).status_code == 204
+    [(emails, _)] = [call.args for call in batch.call_args_list]
+    assert emails[0]["text"].count("Reason: Short of pilots") == 2
+
+
 @pytest.mark.usefixtures("queued")
 def test_changes_wait_while_no_admin_has_an_email(
     client, admin_auth, member_auth, mocker, frozen_month

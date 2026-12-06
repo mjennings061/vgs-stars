@@ -65,6 +65,8 @@ ROSTER_REMEMBER_DEVICE_DAYS = 30
 ROSTER_FREEZE_DAYS = 14
 # Admins are emailed about changes once none has come in for this long.
 ROSTER_CHANGES_QUIET_MINUTES = 15
+# The STARS currency held by DS/DE, called FSC / FLAC.
+ROSTER_DUTY_CURRENCY_ID = 20417
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:

@@ -4,6 +4,7 @@ This module provides functions to interact with the STARS API,
 extracted and enhanced from the exploration notebook.
 """
 
+import itertools
 import logging
 from datetime import UTC, date, datetime
 from urllib.parse import quote
@@ -19,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 class StarsAPIError(Exception):
     """Exception raised for STARS API errors."""
+
+
+# Green and amber mean a currency is still in date; red means it has run out.
+CURRENT_STATES = frozenset({"green", "amber"})
 
 
 def auth_header() -> dict:
@@ -302,3 +307,48 @@ def get_users(user_ids: list[str]) -> list[User]:
             logger.error("Unusable STARS user %s", record.get("id"))
     logger.debug("Retrieved %d of %d users", len(users), len(user_ids))
     return users
+
+
+def get_currency_states(
+    currency_ids: list[int], person_ids: list[str]
+) -> dict[str, dict[int, str]]:
+    """Look up where each person stands on some currencies, such as FSC / FLAC.
+
+    Args:
+        currency_ids: STARS currency ids.
+        person_ids: STARS resource IDs.
+
+    Returns:
+        Each person's status for each currency, such as "green".
+
+    Raises:
+        StarsAPIError: If a request fails.
+    """
+    currencies = ",".join(str(currency_id) for currency_id in currency_ids)
+    states: dict[str, dict[int, str]] = {}
+    # Ask for 100 people at a time so the web address never gets too long.
+    for batch in itertools.batched(person_ids, 100):
+        params = {
+            "resourceIDs": ",".join(batch),
+            "currencyIDs": currencies,
+            "baseDate": date.today().isoformat(),
+            "includeDetails": "false",
+        }
+        try:
+            response = requests.get(
+                f"{STARS_URI}/qcc/personnel/currencies",
+                params=params,
+                headers=auth_header(),
+                timeout=60,
+            )
+            response.raise_for_status()
+            records = response.json().get("data") or []
+        except (requests.RequestException, ValueError) as e:
+            logger.error("Failed to read currencies from STARS: %s", e)
+            raise StarsAPIError(f"Failed to read currencies: {e}") from e
+        for record in records:
+            states[record.get("id")] = {
+                item.get("id"): item.get("state")
+                for item in record.get("currencies") or []
+            }
+    return states
