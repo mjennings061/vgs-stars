@@ -122,6 +122,8 @@ async def sync_people() -> tuple[int, int]:
 
     col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
     for person in people:
+        # Graded pilots have no instructor category, so their post holds G1 or G2.
+        grade = person.post if person.post in ("G1", "G2") else None
         record = RosterPerson(
             squadron_id=STARS_ORG_UNIT_ID,
             person_id=person.id,
@@ -129,7 +131,7 @@ async def sync_people() -> tuple[int, int]:
             email=emails.get(person.user_id),
             initials=person.initials,
             rank=person.rank,
-            instruct_cat=person.instruct_cat,
+            instruct_cat=person.instruct_cat or grade,
         )
         # role is excluded and merge is on, so a rerun keeps admins still in STARS.
         skip = {"role"} if person.user_id in emails else {"role", "email"}
