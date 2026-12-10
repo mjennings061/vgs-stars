@@ -122,6 +122,7 @@ def _stars_lists(mocker, *person_ids: str) -> None:
             for pid in person_ids
         ],
     )
+    mocker.patch.object(stars_client, "get_currency_states", return_value={})
 
 
 @needs_emulator
@@ -194,6 +195,7 @@ def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
         return_value=([Person(**_record("p-1043", "p-1043"))], {"p-2210"}),
     )
     mocker.patch.object(stars_client, "get_users", return_value=[])
+    mocker.patch.object(stars_client, "get_currency_states", return_value={})
 
     response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
@@ -206,21 +208,61 @@ def test_a_bad_stars_record_never_costs_anyone_access(client, seed, mocker):
 
 
 @needs_emulator
-def test_sync_takes_a_graded_pilot_category_from_their_post(client, seed, mocker):
-    """A G1 with no instructor category shows as G1; a job title never shows."""
-    pilot = _record("p-2210", "p-2210", post="G1")
-    instructor = _record("p-1043", "p-1043", post="OC", instructCat="A2")
+def test_sync_grades_pilots_from_their_currencies(client, seed, mocker):
+    """G2 and G1 come from STARS currencies; the post and instructors are untouched."""
+    records = [
+        _record("p-2210", "p-2210"),
+        _record("p-3000", "p-3000"),
+        _record("p-3001", "p-3001", post="G1"),
+        _record("p-1043", "p-1043", post="OC", instructCat="A2"),
+    ]
     mocker.patch.object(
         stars_client,
         "get_people_for_unit",
-        return_value=([Person(**pilot), Person(**instructor)], set()),
+        return_value=([Person(**record) for record in records], set()),
     )
     mocker.patch.object(stars_client, "get_users", return_value=[])
+    lookup = mocker.patch.object(
+        stars_client,
+        "get_currency_states",
+        return_value={
+            "p-2210": {22420: "none", 19950: "red", 23255: "green"},
+            "p-3000": {22420: "green", 19950: "green", 23255: "none"},
+            "p-3001": {22420: "none", 19950: "green", 23255: "none"},
+        },
+    )
 
     client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
 
+    assert lookup.call_args.args[1] == ["p-2210", "p-3000", "p-3001"]
     people = seed.collection(ROSTER_PEOPLE_COLLECTION)
-    graded = people.document(f"{STARS_ORG_UNIT_ID}:p-2210").get().to_dict()
-    assert graded["instructCat"] == "G1"
-    admin = people.document(f"{STARS_ORG_UNIT_ID}:p-1043").get().to_dict()
-    assert admin["instructCat"] == "A2"
+    grades = {
+        pid: people.document(f"{STARS_ORG_UNIT_ID}:{pid}").get().to_dict()
+        for pid in ("p-2210", "p-3000", "p-3001", "p-1043")
+    }
+    assert grades["p-2210"]["instructCat"] == "G1"
+    assert grades["p-3000"]["instructCat"] == "G2"
+    assert grades["p-3001"].get("instructCat") is None
+    assert grades["p-1043"]["instructCat"] == "A2"
+
+
+@needs_emulator
+@pytest.mark.parametrize(
+    "answer",
+    [{"side_effect": stars_client.StarsAPIError("timed out")}, {"return_value": {}}],
+)
+def test_missing_currencies_keep_grades_and_still_sync(client, seed, mocker, answer):
+    """A failed or empty grade check keeps the stored G1 and the sync goes on."""
+    member = seed.collection(ROSTER_PEOPLE_COLLECTION).document(
+        f"{STARS_ORG_UNIT_ID}:p-2210"
+    )
+    member.update({"instructCat": "G1"})
+    _stars_lists(mocker, "p-2210")
+    mocker.patch.object(stars_client, "get_currency_states", **answer)
+
+    response = client.post("/roster/tasks/sync-people", headers={"X-API-Key": JOBS_KEY})
+
+    assert response.json() == {"synced": 1, "deactivated": 1}
+    record = member.get().to_dict()
+    assert record["instructCat"] == "G1"
+    assert record["email"] == "p-2210@example.com"

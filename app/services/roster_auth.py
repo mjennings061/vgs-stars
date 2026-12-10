@@ -16,6 +16,8 @@ from app.config import (
     ROSTER_CODE_REQUESTS_PER_HOUR,
     ROSTER_CODE_TTL_MINUTES,
     ROSTER_CODES_COLLECTION,
+    ROSTER_G1_CURRENCY_IDS,
+    ROSTER_G2_CURRENCY_ID,
     ROSTER_PEOPLE_COLLECTION,
     ROSTER_REMEMBER_DEVICE_DAYS,
     ROSTER_SESSION_HOURS,
@@ -120,10 +122,36 @@ async def sync_people() -> tuple[int, int]:
         # Their last known address is kept, so one bad answer never wipes it.
         logger.error("No STARS email for %s, stored address kept", no_email)
 
+    # Graded pilots have no instructor category, so their currencies give G1 or G2.
+    ungraded = [person.id for person in people if not person.instruct_cat]
+    try:
+        currencies = await asyncio.to_thread(
+            stars_client.get_currency_states,
+            [ROSTER_G2_CURRENCY_ID, *ROSTER_G1_CURRENCY_IDS],
+            ungraded,
+        )
+    except stars_client.StarsAPIError:
+        # Stored grades stay and the rest still syncs.
+        logger.error("STARS currencies unreadable, stored grades kept")
+        currencies = None
+    else:
+        if missing := [pid for pid in ungraded if pid not in currencies]:
+            # An error so the alert fires; their stored grades are kept below.
+            logger.error("No STARS currencies for %s, stored grades kept", missing)
+
     col = database.get_collection(ROSTER_PEOPLE_COLLECTION)
     for person in people:
-        # Graded pilots have no instructor category, so their post holds G1 or G2.
-        grade = person.post if person.post in ("G1", "G2") else None
+        # A red currency still counts; "none" means it is not on their record.
+        held = {
+            currency_id
+            for currency_id, state in (currencies or {}).get(person.id, {}).items()
+            if state not in (None, "none")
+        }
+        grade = None
+        if ROSTER_G2_CURRENCY_ID in held:
+            grade = "G2"
+        elif held.issuperset(ROSTER_G1_CURRENCY_IDS):
+            grade = "G1"
         record = RosterPerson(
             squadron_id=STARS_ORG_UNIT_ID,
             person_id=person.id,
@@ -135,6 +163,9 @@ async def sync_people() -> tuple[int, int]:
         )
         # role is excluded and merge is on, so a rerun keeps admins still in STARS.
         skip = {"role"} if person.user_id in emails else {"role", "email"}
+        # No currencies from STARS for them, so their stored grade stays.
+        if not person.instruct_cat and person.id not in (currencies or {}):
+            skip.add("instruct_cat")
         document = record.model_dump(by_alias=True, exclude=skip)
         await col.document(person_key(person.id)).set(document, merge=True)
 

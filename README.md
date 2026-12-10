@@ -164,7 +164,7 @@ for job in "roster-sync-people 0 6 sync-people" "roster-reminders 0 9 reminders"
   gcloud scheduler jobs create http "$1" --project=vgs-stars-dev --location=europe-west2 \
     --schedule="$2 $3 * * *" --time-zone=Europe/London --http-method=POST \
     --uri="$SERVICE_URL/roster/tasks/$4" --headers="X-API-Key=$ROSTER_JOBS_API_KEY" \
-    --attempt-deadline=180s --max-retry-attempts=3 --min-backoff=5m
+    --attempt-deadline=300s --max-retry-attempts=3 --min-backoff=5m
 done
 ```
 
