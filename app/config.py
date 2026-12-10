@@ -67,6 +67,9 @@ ROSTER_FREEZE_DAYS = 14
 ROSTER_CHANGES_QUIET_MINUTES = 15
 # The STARS currency held by DS/DE, called FSC / FLAC.
 ROSTER_DUTY_CURRENCY_ID = 20417
+# STARS currencies: 31 Day Check (Grade 2) for G2; Last Flew (31D) and CofC for G1.
+ROSTER_G2_CURRENCY_ID = 22420
+ROSTER_G1_CURRENCY_IDS = (19950, 23255)
 # Reminders go out for everyone on days whose ordinal divides by this.
 ROSTER_REMINDER_EVERY_DAYS = int(os.environ["ROSTER_REMINDER_EVERY_DAYS"])
 if ROSTER_REMINDER_EVERY_DAYS < 1:
