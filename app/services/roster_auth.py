@@ -313,7 +313,12 @@ async def send_queued_code(key: str, code: str) -> None:
 
     # A thread, so a slow Resend does not stall every other request.
     await asyncio.to_thread(
-        email_service.send_signin_code_email, person.email, person.name, code, key
+        email_service.send_signin_code_email,
+        person.email,
+        person.name,
+        person.rank,
+        code,
+        key,
     )
 
 

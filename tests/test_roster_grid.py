@@ -683,7 +683,7 @@ def test_a_user_gets_one_email_for_an_edit_and_a_rejection(
     [(emails, _)] = [call.args for call in batch.call_args_list]
     assert [email["to"] for email in emails] == [["arae@example.com"]]
     assert "blank to Y" in emails[0]["text"]
-    assert "Reason: Short of pilots" in emails[0]["text"]
+    assert "Reply: Short of pilots" in emails[0]["text"]
 
 
 @pytest.mark.usefixtures("frozen_month")
@@ -708,7 +708,7 @@ def test_a_rejection_sends_even_if_a_newer_request_lost_its_email(
     body = [body for to, body in queued if to.endswith(url)][-1]
     assert client.post(url, json=body, headers=jobs).status_code == 204
     [(emails, _)] = [call.args for call in batch.call_args_list]
-    assert emails[0]["text"].count("Reason: Short of pilots") == 2
+    assert emails[0]["text"].count("Reply: Short of pilots") == 2
 
 
 @pytest.mark.usefixtures("queued")
