@@ -16,7 +16,7 @@ class Gap(NamedTuple):
     """Blank dates on one month or course that has not frozen yet."""
 
     title: str
-    blanks: int
+    dates: list[date]
     freeze_at: date
 
 
@@ -26,6 +26,7 @@ class Reminder:
 
     person_id: str
     name: str
+    rank: str | None
     email: str
     gaps: list[Gap]
 
@@ -36,7 +37,7 @@ class AdminSummary:
 
     title: str
     person_ids: list[str]
-    names: list[str]
+    missing: list[tuple[str, int]]
     admin_emails: list[str]
 
 
@@ -94,12 +95,13 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
         missing = []
         for person in people:
             # Any answer or pending change counts; only an untouched date is blank.
-            blanks = len(wanted.difference(*answers.get(person.person_id, ({}, {}))))
+            blanks = sorted(wanted.difference(*answers.get(person.person_id, ({}, {}))))
             if blanks:
-                missing.append(person)
+                missing.append((person, len(blanks)))
                 if grid.freeze_at > today:
+                    # Keep the actual dates so the email can list them
                     gaps.setdefault(person.person_id, []).append(
-                        Gap(title, blanks, grid.freeze_at)
+                        Gap(title, [*map(date.fromisoformat, blanks)], grid.freeze_at)
                     )
         # Freeze day only: a missed run or a freeze set after the run sends no summary.
         if grid.freeze_at == today and missing:
@@ -109,8 +111,8 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
             summaries.append(
                 AdminSummary(
                     title,
-                    [p.person_id for p in missing],
-                    [p.name for p in missing],
+                    [p.person_id for p, _ in missing],
+                    [(p.name, count) for p, count in missing],
                     admin_emails,
                 )
             )
@@ -124,7 +126,11 @@ async def plan(today: date) -> tuple[list[Reminder], list[AdminSummary]]:
             continue
         reminders.append(
             Reminder(
-                person.person_id, person.name, person.email, gaps[person.person_id]
+                person.person_id,
+                person.name,
+                person.rank,
+                person.email,
+                gaps[person.person_id],
             )
         )
     return reminders, summaries

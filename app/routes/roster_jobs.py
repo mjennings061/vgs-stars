@@ -86,14 +86,15 @@ async def send_reminders() -> RemindersResponse:
     reminders, summaries = await roster_reminders.plan(today)
 
     emails = [
-        email_service.roster_reminder_email(r.email, r.name, r.gaps) for r in reminders
+        email_service.roster_reminder_email(r.email, r.name, r.rank, r.gaps, today)
+        for r in reminders
     ]
     recipients = [r.person_id for r in reminders]
     for summary in summaries:
         for address in summary.admin_emails:
             emails.append(
                 email_service.roster_missing_email(
-                    address, summary.title, summary.names
+                    address, summary.title, summary.missing
                 )
             )
             recipients.append(f"admin summary {summary.title}")
@@ -199,7 +200,7 @@ async def send_user_changes(request: SendChangesRequest) -> None:
         logger.info("Change email due but no email: person %s", person_id)
     else:
         email = email_service.roster_user_changes_email(
-            person.email, person.name, [c for _, c in theirs]
+            person.email, person.name, person.rank, [c for _, c in theirs]
         )
         try:
             # Run in the background so slow email does not hold up other requests.

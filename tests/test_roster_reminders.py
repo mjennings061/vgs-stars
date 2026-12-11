@@ -107,8 +107,8 @@ def test_a_reminder_day_emails_only_people_with_blanks(client, freeze_in, batch)
     assert body == {"reminders": [MEMBER_ID], "adminSummaries": []}
     emails, options = batch.call_args.args
     assert [email["to"] for email in emails] == [["arae@example.com"]]
-    assert "2 dates" in emails[0]["text"]
-    assert f"freezes {TODAY + timedelta(days=6):%d %b}" in emails[0]["text"]
+    assert "You have 2 dates" in emails[0]["text"]
+    assert "March: Sat 6, Sun 7 Mar. Freezes Sun 7 Feb, in 6 days." in emails[0]["text"]
     assert options == {
         "idempotency_key": f"batch-roster-reminders/{TODAY}/0",
         "batch_validation": "permissive",
@@ -170,7 +170,8 @@ def test_two_open_months_send_one_email_each(client, seed, freeze_in, batch):
         [ADMIN_EMAIL, "arae@example.com"]
     )
     member = next(e for e in emails if e["to"] == ["arae@example.com"])
-    assert "March: 2 dates" in member["text"] and "April: 1 date," in member["text"]
+    assert "March: Sat 6, Sun 7 Mar." in member["text"]
+    assert "April: Sat 3 Apr." in member["text"]
 
 
 def test_a_course_freeze_day_emails_the_admins(client, seed, freeze_in, batch):
@@ -217,7 +218,7 @@ def test_a_course_skips_dates_its_month_has_frozen(client, seed, freeze_in, batc
 
     emails, _ = batch.call_args.args
     member = next(e for e in emails if e["to"] == ["arae@example.com"])
-    assert "Spring course: 1 date," in member["text"]
+    assert "Spring course: Sat 17 Apr." in member["text"]
 
 
 def test_a_change_awaiting_an_admin_counts_as_answered(client, seed, freeze_in, batch):
